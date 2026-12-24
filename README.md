@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 21 tests
+Run the regression suite with `python3 -m unittest -v`. All 22 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -126,8 +126,10 @@ Expect `PASS loopback/duplicate deliveries=2 orders=1`.
 
 The [example](examples/local_receiver.py) posts the same synthetic order twice
 to a disposable HTTP server on an OS-assigned port at `127.0.0.1`. Each request
-gets a separate SQLite transaction. After both HTTP 204 responses, a fresh
-connection checks every committed row in the temporary database.
+gets a separate SQLite transaction. After each HTTP 204 response a fresh
+connection must find exactly one matching committed order. The check runs
+both deliveries and reports each failed attempt. A retry that repairs a
+missing first write still fails the check with exit code 1.
 
 To try your own synchronous Python function, save this as `try_receiver.py`
 in the checkout root and run `python3 try_receiver.py`.

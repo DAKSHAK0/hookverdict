@@ -53,6 +53,7 @@ def check_receiver(receiver):
                 self.end_headers()
 
         body = json.dumps(asdict(case.deliveries[0][1])).encode()
+        snapshots = []
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = Thread(target=server.serve_forever, args=(0.05,))
             thread.start()
@@ -64,16 +65,19 @@ def check_receiver(receiver):
                         with client.getresponse() as response:
                             if response.status != 204:
                                 raise RuntimeError(f"receiver returned HTTP {response.status}")
+                    # Read committed state before a retry can repair a missed write.
+                    with closing(sqlite3.connect(path)) as reader:
+                        snapshots.append(reader.execute(QUERY).fetchall())
             finally:
                 server.shutdown()
                 thread.join()
 
-        with closing(sqlite3.connect(path)) as reader:
-            rows = reader.execute(QUERY).fetchall()
-        passed = rows == [case.expected]
-        print(f"{'PASS' if passed else 'FAIL'} loopback/duplicate deliveries=2 orders={len(rows)}")
-        if not passed:
-            print(f"  expected {[case.expected]}, got {rows}")
+        passed = all(rows == [case.expected] for rows in snapshots)
+        result = "PASS" if passed else "FAIL"
+        print(f"{result} loopback/duplicate deliveries={len(snapshots)} orders={len(snapshots[-1])}")
+        for attempt, rows in enumerate(snapshots, start=1):
+            if rows != [case.expected]:
+                print(f"  delivery {attempt}: expected {[case.expected]}, got {rows}")
         return passed
 
 
