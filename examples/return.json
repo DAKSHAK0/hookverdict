@@ -1,0 +1,10 @@
+{
+  "order_id": "demo-42",
+  "deliveries": [
+    {"at": 0, "id": "a", "version": 1, "status": "created"},
+    {"at": 6, "id": "c", "version": 3, "status": "returned"},
+    {"at": 9, "id": "b", "version": 2, "status": "shipped"},
+    {"at": 60, "id": "b", "version": 2, "status": "shipped"}
+  ],
+  "expected": {"version": 3, "status": "returned"}
+}

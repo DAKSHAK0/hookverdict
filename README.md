@@ -1,0 +1,103 @@
+# Webhook Outcome Lab
+
+Replay synthetic order events locally and check the committed SQLite rows.
+Start with one question. If the same create event arrives twice, does the
+database contain exactly one order?
+
+## Quickstart
+
+Use Python 3.10+ with the standard library sqlite3 module and SQLite 3.24+
+for UPSERT. No packages, credentials or running services are needed.
+From the parent of a checkout named `hookverdict`, run
+
+```sh
+cd hookverdict
+python3 lab.py
+```
+
+The default fixture passes all three checks and exits 0.
+
+```text
+PASS correct/duplicate deliveries=2 orders=1
+PASS correct/delayed deliveries=3 orders=1
+PASS correct/out-of-order deliveries=2 orders=1
+```
+
+Try the deliberate failure.
+
+```sh
+python3 lab.py --fixture buggy --scenario duplicate
+```
+
+Expect exit 1 and this trace.
+
+```text
+FAIL buggy/duplicate deliveries=2 orders=2
+  +0s evt-1 order-1 v1 created
+  +1s evt-1 order-1 v1 created
+  SQL: SELECT order_id, version, status FROM orders ORDER BY rowid
+  expected 1 row: [('order-1', 1, 'created')]
+  actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
+```
+
+Run the regression suite with `python3 -m unittest -v`. All 11 tests
+should pass, including checks for the deliberate failures.
+
+## Schedules
+
+Select a row with `--scenario NAME` or run all with `--scenario all`.
+Use `--fixture correct` (default) or `--fixture buggy`. The CLI reports
+every selected outcome and exits 1 for any mismatch. Invalid arguments exit 2.
+
+| Name | Deliveries in virtual seconds | Expected single row | Buggy outcome |
+| --- | --- | --- | --- |
+| duplicate | 0 create, 1 same create | v1 created | Two created rows |
+| delayed | 0 create, 5 ship, 3600 retry create | v2 shipped | Shipped row plus another created row |
+| out-of-order | 0 ship, 5 create | v2 shipped | One stale v1 created row |
+
+Each scenario gets a fresh in-memory database. Each delivery commits separately.
+The final query must match the full one-element list of expected tuples.
+A count alone would miss the stale status in the last case.
+
+In `order_service.py`, the correct handler uses a unique order ID and accepts
+only higher versions. The buggy handler inserts every create and loses updates
+when the order is absent. Event IDs identify retries in the trace. The correct
+handler relies on order identity and version for idempotence.
+
+## Custom scenario
+
+Copy [examples/return.json](examples/return.json) to adapt a synthetic order.
+Here an older shipment arrives twice after a return. The final status should
+remain `returned`.
+
+```sh
+python3 lab.py --file examples/return.json
+```
+
+Expect `PASS correct/custom deliveries=4 orders=1`. Add `--fixture buggy`
+to see the stale v2 shipment replace the v3 return (exit 1).
+
+The CLI validates this UTF-8 JSON schema before opening SQLite.
+
+| Object | Required fields |
+| --- | --- |
+| Root | `order_id` (label), `deliveries` (nonempty array of deliveries), `expected` (object) |
+| Delivery | `at` (integer seconds ≥ 0), `id` (event label), `version` (integer ≥ 1), `status` (label) |
+| Expected | `version` (integer ≥ 1), `status` (label) for the same order |
+
+Labels use 1–64 ASCII letters, digits, dots, underscores or hyphens.
+Integers are capped at 2^63 − 1. Version 1 represents creation.
+Repeated IDs must preserve version and status. A version has one status.
+Unknown, missing or duplicate fields and invalid values exit 2.
+Use either `--file` or `--scenario`. Use only synthetic labels since failures
+print the timeline. File scenarios run the same local handlers as the built-ins.
+
+## Limits
+
+Snapshots describe one complete order with increasing versions. Equal versions
+must carry identical data. Virtual seconds control order only, with ties in
+declaration order. There is no sleeping, expiry, parallel execution, network
+traffic, payment processing or real webhook input. Only final database state
+is checked. Intermediate states and external side effects are outside scope.
+
+MIT licensed. See [LICENSE](LICENSE).

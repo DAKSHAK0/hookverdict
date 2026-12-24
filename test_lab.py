@@ -1,0 +1,109 @@
+from pathlib import Path
+import json
+import tempfile
+import subprocess
+import sys
+import unittest
+
+from lab import CREATE, SHIP, SCENARIOS, Scenario, replay
+
+
+def cli(*args):
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("lab.py")), *args],
+        capture_output=True, text=True, timeout=10,
+    )
+
+
+class OutcomeTests(unittest.TestCase):
+    def test_duplicate(self):
+        case = SCENARIOS["duplicate"]
+        self.assertEqual(case.deliveries, ((0, CREATE), (1, CREATE)))
+        self.assertEqual(replay("correct", case), [("order-1", 1, "created")])
+        self.assertEqual(replay("buggy", case), [("order-1", 1, "created")] * 2)
+
+    def test_late_retry(self):
+        case = SCENARIOS["delayed"]
+        self.assertEqual(case.deliveries, ((0, CREATE), (5, SHIP), (3600, CREATE)))
+        self.assertEqual(replay("correct", case), [("order-1", 2, "shipped")])
+        self.assertEqual(replay("buggy", case),
+                         [("order-1", 2, "shipped"), ("order-1", 1, "created")])
+
+    def test_stale_single_row(self):
+        case = SCENARIOS["out-of-order"]
+        self.assertEqual(replay("correct", case), [("order-1", 2, "shipped")])
+        self.assertEqual(replay("buggy", case), [("order-1", 1, "created")])
+
+    def test_virtual_time_and_stable_ties(self):
+        case = Scenario(((9, SHIP), (0, CREATE), (9, CREATE)), SCENARIOS["delayed"].expected)
+        self.assertEqual(case.timeline(), [(0, CREATE), (9, SHIP), (9, CREATE)])
+
+    def test_default_cli(self):
+        result = cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "PASS correct/duplicate deliveries=2 orders=1",
+            "PASS correct/delayed deliveries=3 orders=1",
+            "PASS correct/out-of-order deliveries=2 orders=1",
+        ])
+
+    def test_failure_cli(self):
+        result = cli("--fixture", "buggy")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count("FAIL "), 3)
+        self.assertIn("+3600s evt-1", result.stdout)
+        self.assertIn("expected 1 row: [('order-1', 2, 'shipped')]", result.stdout)
+        self.assertIn("actual 1 row(s): [('order-1', 1, 'created')]", result.stdout)
+        self.assertEqual(result.stdout, cli("--fixture", "buggy").stdout)
+
+    def test_single_scenario(self):
+        result = cli("--fixture", "buggy", "--scenario", "duplicate")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count("FAIL "), 1)
+        self.assertIn("FAIL buggy/duplicate deliveries=2 orders=2", result.stdout)
+
+    def test_invalid_scenario(self):
+        self.assertEqual(cli("--scenario", "unknown").returncode, 2)
+
+
+class CustomTests(unittest.TestCase):
+    example = Path(__file__).parent / "examples" / "return.json"
+
+    def test_custom(self):
+        result = cli("--file", self.example)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "PASS correct/custom deliveries=4 orders=1\n")
+        result = cli("--file", self.example, "--fixture", "buggy")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("('demo-42', 2, 'shipped')", result.stdout)
+
+    def test_schema_errors(self):
+        original = self.example.read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bad.json"
+            for raw in [
+                "{", '{"order_id":"x",' + original[1:],
+                original.replace('"at": 0', '"at": -1'),
+                original.replace('"version": 3', '"version": true'),
+                original.replace('"version": 3', '"version": 9223372036854775808'),
+                original.replace('"id": "c"', '"id": "a"'),
+                original.replace('"returned"', '"other"', 1).replace('"version": 3', '"version": 2'),
+                original.replace('"at": 6', '"time": 6'),
+                json.dumps(dict(json.loads(original), deliveries=[])),
+            ]:
+                with self.subTest(raw=raw):
+                    path.write_text(raw)
+                    result = cli("--file", path)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("error:", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_independent_expectation(self):
+        data = json.loads(self.example.read_text())
+        data["expected"]["status"] = "lost"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "case.json"
+            path.write_text(json.dumps(data))
+            result = cli("--file", path)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("'lost'", result.stdout)
