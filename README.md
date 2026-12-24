@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 39 tests
+Run the regression suite with `python3 -m unittest -v`. All 40 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -190,6 +190,13 @@ with `event_id` and `amount_cents`. The supplied table is
 Insert the first request and return `accepted`. In your CI script, use
 `raise SystemExit(0 if check_policy(receiver) else 1)` to propagate failures.
 The harness owns the transaction and checks each commit on a fresh connection.
+
+To send the same requests through the local HTTP adapter, run
+`python3 -m examples.id_conflict --loopback`. Each POST to `/events` uses a
+disposable server on `127.0.0.1`. The adapter maps `accepted` to HTTP 201,
+`duplicate` to 204 and `conflict` to 409. Both retries must still leave
+1200 cents committed with zero writes. To test your own callback over HTTP,
+use `check_policy(receiver, loopback=True)` with the same function as above.
 The order CLI and its JSON schema remain separate from this example.
 
 ## Test your own local receiver

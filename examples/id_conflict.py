@@ -1,5 +1,6 @@
 """Check two synthetic requests against a first-write-wins event ID policy."""
 
+import argparse
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -19,7 +20,13 @@ def receive(db, request):
     return "duplicate" if original == request["amount_cents"] else "conflict"
 
 
-def check_policy(receiver):
+HTTP_STATUS = {"accepted": 201, "duplicate": 204, "conflict": 409}
+
+
+def check_policy(receiver, *, loopback=False):
+    if loopback:
+        from examples.local_receiver import loopback_post
+
     passed = True
     for retry_amount, expected in [(1200, "duplicate"), (1500, "conflict")]:
         with TemporaryDirectory() as folder:
@@ -32,10 +39,15 @@ def check_policy(receiver):
             requests = [(1200, "accepted"), (retry_amount, expected)]
             for attempt, (amount, decision) in enumerate(requests, 1):
                 request = {"event_id": "evt-1", "amount_cents": amount}
-                with closing(sqlite3.connect(path)) as writer:
-                    with writer:
-                        actual = receiver(writer, request)
-                    writes = writer.total_changes
+                if loopback:
+                    status, writes = loopback_post(path, receiver, request, statuses=HTTP_STATUS)
+                    actual = f"HTTP {status}"
+                    decision = f"HTTP {HTTP_STATUS[decision]}"
+                else:
+                    with closing(sqlite3.connect(path)) as writer:
+                        with writer:
+                            actual = receiver(writer, request)
+                        writes = writer.total_changes
                 with closing(sqlite3.connect(path)) as reader:
                     rows = reader.execute("SELECT event_id, amount_cents FROM events").fetchall()
 
@@ -47,9 +59,12 @@ def check_policy(receiver):
                     passed = False
                     break
             else:
-                print(f"PASS {expected} evt-1 retry_cents={retry_amount} committed_cents=1200 writes=0")
+                detail = f" retry_http={status}" if loopback else ""
+                print(f"PASS {expected} evt-1 retry_cents={retry_amount} committed_cents=1200 writes=0{detail}")
     return passed
 
 
 if __name__ == "__main__":
-    raise SystemExit(0 if check_policy(receive) else 1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--loopback", action="store_true", help="deliver via disposable local HTTP")
+    raise SystemExit(0 if check_policy(receive, loopback=parser.parse_args().loopback) else 1)
