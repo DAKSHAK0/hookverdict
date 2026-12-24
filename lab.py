@@ -1,9 +1,10 @@
 """Replay local deliveries and compare committed SQLite rows to a fixed outcome."""
 
 import argparse
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -78,6 +79,12 @@ def replay_concurrent(fixture: str, scenario: Scenario) -> list[tuple[str, int, 
 class ReplayMismatch(Exception):
     """A committed checkpoint or write count violated the scenario."""
 
+    def __init__(self, message, rows, checkpoint, retry_writes=None):
+        super().__init__(message)
+        self.rows = rows
+        self.checkpoint = checkpoint
+        self.retry_writes = retry_writes
+
 
 def replay_lost_ack(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
     (_, first), (second, retry) = scenario.timeline()
@@ -93,7 +100,10 @@ def replay_lost_ack(fixture: str, scenario: Scenario) -> list[tuple[str, int, st
         with closing(sqlite3.connect(path)) as worker:
             before = worker.execute(QUERY).fetchall()
             if before != [scenario.expected]:
-                raise ReplayMismatch(f"before retry expected {[scenario.expected]}, got {before}")
+                raise ReplayMismatch(
+                    f"before retry expected {[scenario.expected]}, got {before}",
+                    before, "before_retry",
+                )
             with worker:
                 handler(worker, retry)
             writes = worker.total_changes
@@ -102,7 +112,8 @@ def replay_lost_ack(fixture: str, scenario: Scenario) -> list[tuple[str, int, st
             rows = reader.execute(QUERY).fetchall()
         if writes and rows == before:
             raise ReplayMismatch(f"+{second}s {retry.event_id} after lost ack: "
-                                 f"expected 0 retry writes, got {writes}, rows={rows}")
+                                 f"expected 0 retry writes, got {writes}, rows={rows}",
+                                 rows, "after_retry", writes)
         return rows
 
 
@@ -120,16 +131,36 @@ def replay(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
         return db.execute(QUERY).fetchall()
 
 
-def check(fixture: str, name: str, scenario: Scenario) -> bool:
+@dataclass
+class Outcome:
+    status: str
+    rows: list[tuple[str, int, str]] | None
+    error: dict | None = None
+
+
+def evaluate(fixture: str, scenario: Scenario) -> Outcome:
     try:
         rows = replay(fixture, scenario)
     except ReplayMismatch as exc:
-        print(f"FAIL {fixture}/{name} {exc}")
-        return False
-    except (OSError, sqlite3.Error, BrokenBarrierError) as exc:
-        print(f"ERROR {fixture}/{name}: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return False
-    passed = rows == [scenario.expected]
+        return Outcome("assertion_failed", exc.rows, {
+            "type": "ReplayMismatch", "message": str(exc),
+            "checkpoint": exc.checkpoint, "retry_writes": exc.retry_writes,
+        })
+    except (OSError, sqlite3.Error, BrokenBarrierError, RuntimeError) as exc:
+        return Outcome("runtime_error", None, {"type": type(exc).__name__, "message": str(exc)})
+    return Outcome("pass" if rows == [scenario.expected] else "assertion_failed", rows)
+
+
+def print_outcome(fixture: str, name: str, scenario: Scenario, outcome: Outcome):
+    if outcome.status == "runtime_error":
+        error = outcome.error
+        print(f"ERROR {fixture}/{name}: {error['type']}: {error['message']}", file=sys.stderr)
+        return
+    if outcome.error:
+        print(f"FAIL {fixture}/{name} {outcome.error['message']}")
+        return
+    rows = outcome.rows
+    passed = outcome.status == "pass"
     result = "PASS" if passed else "FAIL"
     print(f"{result} {fixture}/{name} deliveries={len(scenario.deliveries)} orders={len(rows)}")
     if not passed:
@@ -140,11 +171,36 @@ def check(fixture: str, name: str, scenario: Scenario) -> bool:
         print(f"  SQL: {QUERY}")
         print(f"  expected 1 row: {[scenario.expected]}")
         print(f"  actual {len(rows)} row(s): {rows}")
-    return passed
+
+
+def json_result(name, scenario, outcome):
+    def order(row):
+        return dict(zip(("order_id", "version", "status"), row))
+
+    return {
+        "scenario": name,
+        "status": outcome.status,
+        "expected": [order(scenario.expected)],
+        "committed": None if outcome.rows is None else [order(row) for row in outcome.rows],
+        "schedule": [{"at": at, **asdict(event)} for at, event in scenario.timeline()],
+        "error": outcome.error,
+    }
+
+
+class LabParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Parsing can fail before argparse has visited the output flag.
+        if any(arg.startswith("--j") and "--json".startswith(arg) for arg in sys.argv[1:]):
+            print(json.dumps({"version": 1, "status": "input_error", "results": [],
+                              "error": {"type": "InputError", "message": message}}))
+            self.exit(2)
+        super().error(message)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = LabParser(description=__doc__)
+    parser.add_argument("--json", action="store_true",
+                        help="emit one JSON report with expected and committed rows and failure status")
     parser.add_argument("--fixture", choices=HANDLERS, default="correct")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(
@@ -165,10 +221,24 @@ def main() -> int:
             scenario = Scenario(*load_case(path))
         except (OSError, ValueError, RecursionError) as exc:
             parser.error(f"{path}: {exc}")
-        return 0 if check(args.fixture, "custom", scenario) else 1
-    names = SCENARIOS if args.scenario == "all" else [args.scenario]
-    results = [check(args.fixture, name, SCENARIOS[name]) for name in names]
-    return 0 if all(results) else 1
+        cases = {"custom": scenario}
+    else:
+        cases = SCENARIOS if args.scenario == "all" else {args.scenario: SCENARIOS[args.scenario]}
+
+    results = []
+    status = "pass"
+    for name, case in cases.items():
+        outcome = evaluate(args.fixture, case)
+        if outcome.status == "runtime_error" or status == "pass":
+            status = outcome.status
+        if args.json:
+            results.append(json_result(name, case, outcome))
+        else:
+            print_outcome(args.fixture, name, case, outcome)
+    if args.json:
+        print(json.dumps({"version": 1, "fixture": args.fixture, "status": status,
+                          "results": results, "error": None}))
+    return 0 if status == "pass" else 1
 
 
 if __name__ == "__main__":

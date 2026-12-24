@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 23 tests
+Run the regression suite with `python3 -m unittest -v`. All 29 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -120,6 +120,39 @@ Use either `--file` or `--scenario`. Run each JSON file in a separate invocation
 Repeating `--file` exits 2 before any scenario runs.
 Use only synthetic labels since failures
 print the timeline. File scenarios run the same local handlers as the built-ins.
+
+## JSON reports for CI
+
+Add `--json` to write one JSON report to stdout. Help stays in plain text.
+Default results and exit codes are unchanged. For a deliberate assertion failure, run
+
+```sh
+python3 lab.py --json --file examples/return.json --fixture buggy
+```
+
+Expect exit 1 and `status` equal to `assertion_failed`. In `results[0]`,
+`expected[0].status` is `returned` and `committed[0].status` is `shipped`.
+
+| Top-level status | Exit | Meaning |
+| --- | --- | --- |
+| `pass` | 0 | Every check passed |
+| `assertion_failed` | 1 | A row or checkpoint differed |
+| `runtime_error` | 1 | A replay failed, including storage errors |
+| `input_error` | 2 | Invalid arguments or scenario file |
+
+Version 1 includes `version`, `status`, `results` and `error`. Valid runs
+include `fixture` and one result per scenario in execution order. Runtime
+errors take precedence over assertion failures. Input errors have an empty
+results array and a top-level error with `type` and `message`.
+
+Each result includes `scenario`, `status`, `expected`, `committed`, `schedule`
+and `error`. Rows are arrays of objects with `order_id`, `version` and `status`.
+An empty array means no rows were observed. A null `committed` means the
+state was unavailable. The schedule lists planned deliveries with `at`,
+`event_id` and the order fields. Runtime and checkpoint errors include
+`type` and `message`. A lost-ack checkpoint violation also reports
+`checkpoint` and `retry_writes` (null before retry). Check the status even
+when rows match, since an identical rewrite can fail the write-count check.
 
 ## Test your own local receiver
 

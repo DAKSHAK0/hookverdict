@@ -252,3 +252,85 @@ class CustomTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertEqual(result.stdout, "")
                     self.assertIn("--file may only be used once", result.stderr)
+
+
+class JsonTests(unittest.TestCase):
+    def test_custom_rows_and_schedule(self):
+        for fixture, code, status, version in [
+            ("correct", 0, "pass", 3), ("buggy", 1, "assertion_failed", 2),
+        ]:
+            with self.subTest(fixture=fixture):
+                result = cli("--json", "--fixture", fixture, "--file", CustomTests.example)
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stderr, "")
+                report = json.loads(result.stdout)
+                self.assertEqual((report["version"], report["status"]), (1, status))
+                case, = report["results"]
+                self.assertEqual(case["status"], status)
+                self.assertEqual(case["expected"], [
+                    {"order_id": "demo-42", "version": 3, "status": "returned"}
+                ])
+                self.assertEqual(case["committed"][0]["version"], version)
+                self.assertEqual([item["at"] for item in case["schedule"]], [0, 6, 9, 60])
+
+    def test_input_errors(self):
+        for args in [("--scenario", "unknown"), ("--file", __file__),
+                     ("--file", "missing", "--file", CustomTests.example)]:
+            with self.subTest(args=args):
+                result = cli(*args, "--json")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, "")
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "input_error")
+                self.assertEqual(report["results"], [])
+                self.assertTrue(report["error"]["message"])
+
+    def run_failure(self, *args):
+        out, err = StringIO(), StringIO()
+        with (patch.object(sys, "argv", ["lab.py", "--json", *args]),
+              redirect_stdout(out), redirect_stderr(err)):
+            self.assertEqual(main(), 1)
+        self.assertEqual(err.getvalue(), "")
+        return json.loads(out.getvalue())
+
+    def test_abbreviated_json_flag_on_parse_error(self):
+        result = cli("--scenario", "unknown", "--js")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)["status"], "input_error")
+
+    def test_storage_error(self):
+        def read_only(db, event):
+            db.execute("PRAGMA query_only = ON")
+            correct(db, event)
+
+        with patch.dict("order_service.HANDLERS", correct=read_only):
+            report = self.run_failure("--file", str(CustomTests.example))
+        self.assertEqual(report["status"], "runtime_error")
+        case, = report["results"]
+        self.assertEqual(case["status"], "runtime_error")
+        self.assertIsNone(case["committed"])
+        self.assertEqual(case["error"]["type"], "OperationalError")
+        self.assertIn("readonly", case["error"]["message"])
+
+    def test_mixed_results(self):
+        with patch("lab.TemporaryDirectory", side_effect=PermissionError("no storage")):
+            report = self.run_failure("--fixture", "buggy")
+        self.assertEqual(report["status"], "runtime_error")
+        self.assertEqual([case["status"] for case in report["results"]],
+                         ["assertion_failed"] * 3 + ["runtime_error"] * 2)
+        self.assertEqual(len(report["results"][0]["committed"]), 2)
+
+    def test_lost_ack_checkpoint(self):
+        def overwrite(db, event):
+            db.execute("INSERT OR REPLACE INTO orders VALUES (?, ?, ?)",
+                       (event.order_id, event.version, event.status))
+
+        for handler, checkpoint, writes in [(overwrite, "after_retry", 1),
+                                             (lambda db, event: None, "before_retry", None)]:
+            with patch.dict("order_service.HANDLERS", correct=handler):
+                report = self.run_failure("--scenario", "lost-ack")
+            case, = report["results"]
+            self.assertEqual(case["status"], "assertion_failed")
+            self.assertEqual(case["committed"], case["expected"] if writes else [])
+            self.assertEqual(case["error"]["checkpoint"], checkpoint)
+            self.assertEqual(case["error"]["retry_writes"], writes)
