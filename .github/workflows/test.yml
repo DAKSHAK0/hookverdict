@@ -17,3 +17,5 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python3 -m unittest -v
       - run: python3 lab.py
+      - name: Verify JSON reports for CI consumers
+        run: python3 examples/ci_report.py

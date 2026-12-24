@@ -123,6 +123,14 @@ print the timeline. File scenarios run the same local handlers as the built-ins.
 
 ## JSON reports for CI
 
+Run `python3 examples/ci_report.py` to try the [consumer used in CI](examples/ci_report.py).
+It checks a pass and three intentional failures. The script exits 0 only when
+the reports and CLI exit codes agree with the expected outcomes. To simulate
+a storage failure, one child process uses a regular file as its temporary
+directory. To adapt it, use `code, report = run_report("--file", "examples/return.json")`
+in the script. The helper adds `--json` and resolves paths from the checkout
+root. Inspect both values before failing your job.
+
 Add `--json` to write one JSON report to stdout. Help stays in plain text.
 Default results and exit codes are unchanged. For a deliberate assertion failure, run
 
