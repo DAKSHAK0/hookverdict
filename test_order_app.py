@@ -1,4 +1,5 @@
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
+from io import StringIO
 from dataclasses import asdict
 from pathlib import Path
 import json
@@ -9,11 +10,76 @@ import tempfile
 import unittest
 
 from examples.local_receiver import loopback_post
-from examples.order_app import initialize, naive_receive, receive
+from examples.order_app import demo, initialize, naive_receive, receive
 from lab import CREATE, SHIP
 
 
 class OrderAppTests(unittest.TestCase):
+    def run_json(self, *args, code):
+        process = subprocess.run(
+            [sys.executable, "-m", "examples.order_app", "--json", *args],
+            cwd=Path(__file__).resolve().parent, capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(process.returncode, code)
+        self.assertEqual(process.stderr, "")
+        return json.loads(process.stdout)
+
+    def test_json_database_verdicts(self):
+        for before in (False, True):
+            with self.subTest(before=before):
+                report = self.run_json(*(["--before"] if before else []), code=int(before))
+                expected = []
+                for index, label in enumerate(("first", "duplicate", "late", "conflict")):
+                    http = 409 if label == "conflict" else 204
+                    writes = (2, 0, 1, 0)[index]
+                    expected.append({
+                        "scenario": label,
+                        "status": "assertion_failed" if before and index else "pass",
+                        "http_status": 204 if before else http, "expected_http_status": http,
+                        "writes": 2 if before else writes, "expected_writes": writes,
+                        "ledger_ok": not before or index < 3, "order_ok": not before or index < 2,
+                    })
+                # Exact allowlist prevents accidental inclusion of raw receipts or rows.
+                self.assertEqual(report, {
+                    "version": 1, "report": "order_summary", "results": expected,
+                    "status": "assertion_failed" if before else "pass", "error": None,
+                })
+
+    def test_json_invalid_argument_is_private(self):
+        report = self.run_json("--private-marker", code=2)
+        self.assertEqual(report["status"], "input_error")
+        self.assertEqual(report["results"], [])
+        self.assertNotIn("private-marker", str(report))
+
+    def test_json_wrong_conflict_response_alone_fails(self):
+        def ignores_conflict(db, event):
+            receive(db, event)
+
+        with redirect_stdout(StringIO()) as out:
+            self.assertFalse(demo(ignores_conflict, json_mode=True))
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["status"], "assertion_failed")
+        self.assertEqual(report["results"][-1], {
+            "scenario": "conflict", "status": "assertion_failed",
+            "http_status": 204, "expected_http_status": 409,
+            "writes": 0, "expected_writes": 0, "ledger_ok": True, "order_ok": True,
+        })
+
+    def test_json_callback_error_is_private(self):
+        def broken(db, event):
+            receive(db, event)
+            if event["version"] == 1:
+                raise sqlite3.OperationalError("private-marker")
+
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertFalse(demo(broken, json_mode=True))
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("private-marker", out.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["status"], "runtime_error")
+        self.assertEqual(report["error"]["type"], "DemoError")
+        self.assertEqual([r["scenario"] for r in report["results"]], ["first", "duplicate"])
+
     def test_id_only_ledger_is_preserved(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "legacy.sqlite"

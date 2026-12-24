@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 48 tests
+Run the regression suite with `python3 -m unittest -v`. All 52 tests
 should pass, including checks for the deliberate failures.
 
 ## From delivery to committed state
@@ -87,6 +87,22 @@ Writes are observed/expected SQLite row changes. A fresh connection checks
 the original event snapshots and order after every response. The duplicate
 and conflict both make zero writes. The late event gets a ledger entry while
 the order stays shipped at version 2.
+
+For CI, run either command from the checkout root.
+
+```sh
+python3 -m examples.order_app --json           # pass, exit 0
+python3 -m examples.order_app --before --json  # assertion_failed, exit 1
+```
+
+Check `status` first, even on exit 1. The version 1 `order_summary` report uses the
+lab's status names. Each entry in `results` gives the delivery (`scenario`),
+`status`, `http_status`, `expected_http_status`, `writes`, `expected_writes`,
+`ledger_ok` and `order_ok`. The faulty duplicate fails on writes alone.
+The corrected conflict passes with HTTP 409. No event IDs, payloads,
+headers or database rows appear in the summary. A `runtime_error` (exit 1)
+includes a generic error and only completed checks. Invalid arguments
+with `--json` return the lab's `input_error` (exit 2) without a `report` field.
 
 To reuse the pattern, copy `check_ledger`, `initialize` and `receive` from the example with `import json`.
 Create the tables once on a fresh database. For each validated snapshot,

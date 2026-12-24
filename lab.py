@@ -237,7 +237,9 @@ class LabParser(argparse.ArgumentParser):
             print(json.dumps({"version": 1, "status": "input_error", "results": [],
                               "error": {"type": "InputError", "message": json_message}}))
             self.exit(2)
-        if any(option.startswith("--t") and "--table".startswith(option) for option in options):
+        if "--table" in self._option_string_actions and any(
+            option.startswith("--t") and "--table".startswith(option) for option in options
+        ):
             self.exit(2, f"Input error: {json_message}\n")
         super().error(message)
 

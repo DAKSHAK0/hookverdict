@@ -22,10 +22,16 @@ def receive(db, payload):
     """, payload)
 
 
-def loopback_post(path, receiver, payload, *, statuses=None):
+def loopback_post(path, receiver, payload, *, statuses=None, quiet_errors=False):
     """Send one exact synthetic payload and observe the committed write count."""
     route = "/orders" if statuses is None else "/events"
     body = json.dumps(payload).encode()
+
+    class Server(HTTPServer):
+        def handle_error(self, request, client_address):
+            # JSON callers handle the disconnect without logging handler tracebacks.
+            if not quiet_errors:
+                super().handle_error(request, client_address)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -54,7 +60,7 @@ def loopback_post(path, receiver, payload, *, statuses=None):
             self.send_header("X-SQLite-Changes", str(writes))
             self.end_headers()
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with Server(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:

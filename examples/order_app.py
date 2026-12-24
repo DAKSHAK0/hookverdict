@@ -1,6 +1,6 @@
 """Tiny order projection with a transactional event ledger and a local HTTP demo."""
 
-import argparse
+from http.client import HTTPException
 import json
 from contextlib import closing
 from pathlib import Path
@@ -64,7 +64,7 @@ def naive_receive(db, event):
     db.execute("INSERT OR REPLACE INTO orders VALUES (:order_id, :version, :status)", event)
 
 
-def demo(receiver):
+def _replay(receiver, results=None):
     from dataclasses import asdict
     from examples.local_receiver import loopback_post
     from lab import CREATE, SHIP
@@ -85,7 +85,7 @@ def demo(receiver):
         with closing(sqlite3.connect(path)) as db:
             initialize(db)
         for label, event, expected_status, expected_writes, expected_events in attempts:
-            status, writes = loopback_post(path, receiver, event)
+            status, writes = loopback_post(path, receiver, event, quiet_errors=results is not None)
             with closing(sqlite3.connect(path)) as reader:
                 receipts = reader.execute("SELECT event_id, payload FROM events")
                 events = {key: json.loads(value) for key, value in receipts}
@@ -94,13 +94,45 @@ def demo(receiver):
             ledger_ok = events == expected_events
             order_ok = orders == [("order-1", 2, "shipped")]
             ok = status == expected_status and writes == expected_writes and ledger_ok and order_ok
-            print(f"{'PASS' if ok else 'FAIL'} {label} HTTP={status} writes={writes}/{expected_writes} "
-                  f"ledger={'ok' if ledger_ok else 'mismatch'} order={'ok' if order_ok else 'mismatch'}")
+            if results is not None:
+                results.append({
+                    "scenario": label, "status": "pass" if ok else "assertion_failed",
+                    "http_status": status, "expected_http_status": expected_status,
+                    "writes": writes, "expected_writes": expected_writes,
+                    "ledger_ok": ledger_ok, "order_ok": order_ok,
+                })
+            else:
+                print(f"{'PASS' if ok else 'FAIL'} {label} HTTP={status} writes={writes}/{expected_writes} "
+                      f"ledger={'ok' if ledger_ok else 'mismatch'} order={'ok' if order_ok else 'mismatch'}")
             passed = passed and ok
     return passed
 
 
+def demo(receiver, *, json_mode=False):
+    if not json_mode:
+        return _replay(receiver)
+
+    results = []
+    error = None
+    try:
+        passed = _replay(receiver, results)
+        status = "pass" if passed else "assertion_failed"
+    except (OSError, sqlite3.Error, HTTPException, RuntimeError, ValueError):
+        passed = False
+        status = "runtime_error"
+        error = {"type": "DemoError", "message": "Order demo interrupted. Check local SQLite and loopback access."}
+    print(json.dumps({
+        "version": 1, "report": "order_summary", "status": status,
+        "results": results, "error": error,
+    }))
+    return passed
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    from lab import LabParser
+
+    parser = LabParser(description=__doc__)
     parser.add_argument("--before", action="store_true", help="run the deliberately faulty callback")
-    raise SystemExit(0 if demo(naive_receive if parser.parse_args().before else receive) else 1)
+    parser.add_argument("--json", action="store_true", help="emit database verdicts without payloads")
+    args = parser.parse_args()
+    raise SystemExit(0 if demo(naive_receive if args.before else receive, json_mode=args.json) else 1)
