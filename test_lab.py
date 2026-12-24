@@ -1,8 +1,9 @@
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 import json
+import sqlite3
 import tempfile
 import subprocess
 import sys
@@ -10,7 +11,7 @@ import unittest
 from threading import Barrier
 from unittest.mock import patch
 
-from order_service import correct
+from order_service import correct, initialize
 
 from lab import ReplayMismatch, CREATE, SHIP, SCENARIOS, Scenario, main, replay
 
@@ -28,6 +29,39 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(case.deliveries, ((0, CREATE), (1, CREATE)))
         self.assertEqual(replay("correct", case), [("order-1", 1, "created")])
         self.assertEqual(replay("buggy", case), [("order-1", 1, "created")] * 2)
+
+    def test_lost_ack_after_process_restart(self):
+        # Each invocation exits before the next one starts. Only SQLite persists.
+        worker = """
+import sqlite3
+import sys
+from contextlib import closing
+from lab import SCENARIOS
+from order_service import HANDLERS
+
+_, event = SCENARIOS["lost-ack"].timeline()[int(sys.argv[2])]
+with closing(sqlite3.connect(sys.argv[1])) as db:
+    with db:
+        HANDLERS["correct"](db, event)
+    print(db.total_changes)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "orders.sqlite"
+            with closing(sqlite3.connect(path)) as db:
+                initialize(db, "correct")
+
+            for attempt, expected_changes in enumerate((1, 0)):
+                with self.subTest(attempt=attempt):
+                    result = subprocess.run(
+                        [sys.executable, "-c", worker, str(path), str(attempt)],
+                        cwd=Path(__file__).resolve().parent,
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), str(expected_changes))
+                    with closing(sqlite3.connect(path)) as reader:
+                        rows = reader.execute("SELECT order_id, version, status FROM orders")
+                        self.assertEqual(rows.fetchall(), [("order-1", 1, "created")])
 
     def test_lost_ack_reopens_after_commit(self):
         case = SCENARIOS["lost-ack"]

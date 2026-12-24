@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 18 tests
+Run the regression suite with `python3 -m unittest -v`. All 19 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -69,7 +69,13 @@ At virtual second 30 a new connection checks the committed row and replays
 the same event. SQLite's `total_changes` must stay at zero on that connection,
 so even replacing the row with identical values fails. A fresh reader checks
 the final state. Add `--fixture buggy` to see the duplicate. The attempts
-run sequentially against one temporary SQLite file.
+run sequentially against one temporary SQLite file in one Python process.
+
+To test a worker restart, run
+`python3 -m unittest -v test_lab.OutcomeTests.test_lost_ack_after_process_restart`.
+Each delivery runs in a fresh Python interpreter. After each worker exits,
+the test reopens the file and checks for exactly one committed order.
+The first worker must change one row and the retry must change zero.
 
 Run `python3 lab.py --scenario concurrent` to start two workers together on
 separate connections to one temporary SQLite file. SQLite serializes writes.
