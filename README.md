@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 19 tests
+Run the regression suite with `python3 -m unittest -v`. All 21 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -119,12 +119,39 @@ Unknown, missing or duplicate fields and invalid values exit 2.
 Use either `--file` or `--scenario`. Use only synthetic labels since failures
 print the timeline. File scenarios run the same local handlers as the built-ins.
 
+## Test your own local receiver
+
+From the checkout root, run `python3 -m examples.local_receiver`.
+Expect `PASS loopback/duplicate deliveries=2 orders=1`.
+
+The [example](examples/local_receiver.py) posts the same synthetic order twice
+to a disposable HTTP server on an OS-assigned port at `127.0.0.1`. Each request
+gets a separate SQLite transaction. After both HTTP 204 responses, a fresh
+connection checks every committed row in the temporary database.
+
+To try your own synchronous Python function, save this as `try_receiver.py`
+in the checkout root and run `python3 try_receiver.py`.
+
+```python
+from examples.local_receiver import check_receiver
+from my_receiver import receive
+
+raise SystemExit(0 if check_receiver(receive) else 1)
+```
+
+Supply a trusted local `receive(db, payload)` that uses only the provided
+SQLite connection. The adapter commits and closes it. The JSON dictionary
+contains `event_id`, `order_id`, `version` and `status`. The empty `orders`
+table has columns `order_id TEXT, version INTEGER, status TEXT` and permits
+duplicates. This example covers sequential creates only. Keep the callback
+free of external side effects.
+
 ## Limits
 
 Snapshots describe one complete order with increasing versions. Equal versions
 must carry identical data. In sequential scenarios, virtual seconds control order only, with ties in
-declaration order. There is no sleeping, expiry, network
-traffic, payment processing or real webhook input. Acknowledgement loss is simulated locally.
+declaration order. The CLI uses no network. The receiver example and its tests
+require loopback sockets. There is no expiry, payment processing or real webhook input. Acknowledgement loss is simulated locally.
 External side effects are outside scope.
 
 MIT licensed. See [LICENSE](LICENSE).
