@@ -20,8 +20,14 @@ class Scenario:
     deliveries: tuple[tuple[int, Event], ...]
     expected: tuple[str, int, str]
     concurrent: bool = False
+    lost_ack: bool = False
 
     def __post_init__(self):
+        if self.lost_ack:
+            attempts = self.timeline()
+            if (self.concurrent or len(attempts) != 2 or attempts[0][0] == attempts[1][0]
+                    or attempts[0][1] != attempts[1][1]):
+                raise ValueError("lost acknowledgement requires two identical sequential deliveries")
         if self.concurrent and len({second for second, _ in self.deliveries}) != 1:
             raise ValueError("concurrent deliveries require a single timestamp")
 
@@ -39,6 +45,8 @@ SCENARIOS = {
     "out-of-order": Scenario(((0, SHIP), (5, CREATE)), ("order-1", 2, "shipped")),
     "concurrent": Scenario(((0, CREATE), (0, CREATE)), ("order-1", 1, "created"),
                            concurrent=True),
+    "lost-ack": Scenario(((0, CREATE), (30, CREATE)), ("order-1", 1, "created"),
+                         lost_ack=True),
 }
 
 QUERY = "SELECT order_id, version, status FROM orders ORDER BY rowid"
@@ -67,7 +75,40 @@ def replay_concurrent(fixture: str, scenario: Scenario) -> list[tuple[str, int, 
             return reader.execute(QUERY).fetchall()
 
 
+class ReplayMismatch(Exception):
+    """A committed checkpoint or write count violated the scenario."""
+
+
+def replay_lost_ack(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
+    (_, first), (second, retry) = scenario.timeline()
+    handler = HANDLERS[fixture]
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "orders.sqlite"
+        with closing(sqlite3.connect(path)) as writer:
+            initialize(writer, fixture)
+            with writer:
+                handler(writer, first)
+
+        # Drop the acknowledgement after commit. The retry has no session state.
+        with closing(sqlite3.connect(path)) as worker:
+            before = worker.execute(QUERY).fetchall()
+            if before != [scenario.expected]:
+                raise ReplayMismatch(f"before retry expected {[scenario.expected]}, got {before}")
+            with worker:
+                handler(worker, retry)
+            writes = worker.total_changes
+
+        with closing(sqlite3.connect(path)) as reader:
+            rows = reader.execute(QUERY).fetchall()
+        if writes and rows == before:
+            raise ReplayMismatch(f"+{second}s {retry.event_id} after lost ack: "
+                                 f"expected 0 retry writes, got {writes}, rows={rows}")
+        return rows
+
+
 def replay(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
+    if scenario.lost_ack:
+        return replay_lost_ack(fixture, scenario)
     if scenario.concurrent:
         return replay_concurrent(fixture, scenario)
     handler = HANDLERS[fixture]
@@ -82,6 +123,9 @@ def replay(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
 def check(fixture: str, name: str, scenario: Scenario) -> bool:
     try:
         rows = replay(fixture, scenario)
+    except ReplayMismatch as exc:
+        print(f"FAIL {fixture}/{name} {exc}")
+        return False
     except (OSError, sqlite3.Error, BrokenBarrierError) as exc:
         print(f"ERROR {fixture}/{name}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return False
@@ -89,6 +133,8 @@ def check(fixture: str, name: str, scenario: Scenario) -> bool:
     result = "PASS" if passed else "FAIL"
     print(f"{result} {fixture}/{name} deliveries={len(scenario.deliveries)} orders={len(rows)}")
     if not passed:
+        if scenario.lost_ack:
+            print("  First commit verified, acknowledgement lost, retry delivered.")
         for second, event in scenario.timeline():
             print(f"  +{second}s {event.event_id} {event.order_id} v{event.version} {event.status}")
         print(f"  SQL: {QUERY}")
@@ -104,7 +150,7 @@ def main() -> int:
     selection.add_argument("--file", type=Path, help="local JSON scenario")
     selection.add_argument(
         "--scenario", choices=[*SCENARIOS, "all"], default="all",
-        help="default: all scenarios. The concurrent case requires a writable "
+        help="default: all scenarios. Concurrent and lost-ack cases require a writable "
              "temporary directory for SQLite.",
     )
     args = parser.parse_args()

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from order_service import correct
 
-from lab import CREATE, SHIP, SCENARIOS, Scenario, main, replay
+from lab import ReplayMismatch, CREATE, SHIP, SCENARIOS, Scenario, main, replay
 
 
 def cli(*args):
@@ -28,6 +28,45 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(case.deliveries, ((0, CREATE), (1, CREATE)))
         self.assertEqual(replay("correct", case), [("order-1", 1, "created")])
         self.assertEqual(replay("buggy", case), [("order-1", 1, "created")] * 2)
+
+    def test_lost_ack_reopens_after_commit(self):
+        case = SCENARIOS["lost-ack"]
+        self.assertEqual(case.timeline(), [(0, CREATE), (30, CREATE)])
+        attempts = []
+
+        def observe(db, event):
+            attempts.append((db, event, db.execute("SELECT * FROM orders").fetchall()))
+            correct(db, event)
+
+        with patch.dict("order_service.HANDLERS", correct=observe):
+            self.assertEqual(replay("correct", case), [case.expected])
+        first, retry = attempts
+        self.assertIsNot(first[0], retry[0])
+        self.assertEqual(first[1:], (CREATE, []))
+        self.assertEqual(retry[1:], (CREATE, [case.expected]))
+
+        result = cli("--scenario", "lost-ack", "--fixture", "buggy")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("First commit verified", result.stdout)
+        self.assertIn("actual 2 row(s)", result.stdout)
+
+    def test_lost_ack_rejects_missing_first_commit(self):
+        def rollback(db, event):
+            correct(db, event)
+            db.rollback()
+
+        with patch.dict("order_service.HANDLERS", correct=rollback):
+            with self.assertRaisesRegex(ReplayMismatch, "before retry"):
+                replay("correct", SCENARIOS["lost-ack"])
+
+    def test_lost_ack_detects_rewrite_of_identical_row(self):
+        def overwrite(db, event):
+            db.execute("INSERT OR REPLACE INTO orders VALUES (?, ?, ?)",
+                       (event.order_id, event.version, event.status))
+
+        with patch.dict("order_service.HANDLERS", correct=overwrite):
+            with self.assertRaisesRegex(ReplayMismatch, "expected 0 retry writes, got 1"):
+                replay("correct", SCENARIOS["lost-ack"])
 
     def test_concurrent_duplicate(self):
         case = SCENARIOS["concurrent"]
@@ -97,12 +136,13 @@ class OutcomeTests(unittest.TestCase):
             "PASS correct/delayed deliveries=3 orders=1",
             "PASS correct/out-of-order deliveries=2 orders=1",
             "PASS correct/concurrent deliveries=2 orders=1",
+            "PASS correct/lost-ack deliveries=2 orders=1",
         ])
 
     def test_failure_cli(self):
         result = cli("--fixture", "buggy")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout.count("FAIL "), 4)
+        self.assertEqual(result.stdout.count("FAIL "), 5)
         self.assertIn("+3600s evt-1", result.stdout)
         self.assertIn("expected 1 row: [('order-1', 2, 'shipped')]", result.stdout)
         self.assertIn("actual 1 row(s): [('order-1', 1, 'created')]", result.stdout)

@@ -18,13 +18,14 @@ cd hookverdict
 python3 lab.py
 ```
 
-The default fixture passes all four checks and exits 0.
+The default fixture passes all five checks and exits 0.
 
 ```text
 PASS correct/duplicate deliveries=2 orders=1
 PASS correct/delayed deliveries=3 orders=1
 PASS correct/out-of-order deliveries=2 orders=1
 PASS correct/concurrent deliveries=2 orders=1
+PASS correct/lost-ack deliveries=2 orders=1
 ```
 
 Try the deliberate failure.
@@ -44,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 15 tests
+Run the regression suite with `python3 -m unittest -v`. All 18 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -60,6 +61,15 @@ or database or temporary storage error. Invalid arguments exit 2.
 | delayed | 0 create, 5 ship, 3600 retry create | v2 shipped | Shipped row plus another created row |
 | out-of-order | 0 ship, 5 create | v2 shipped | One stale v1 created row |
 | concurrent | 0 two workers deliver the same create | v1 created | Two created rows |
+| lost-ack | 0 create commits, 30 identical retry | v1 created, zero retry writes | Two created rows |
+
+Run `python3 lab.py --scenario lost-ack` to simulate a lost acknowledgement.
+The first connection commits and closes without acknowledging the event.
+At virtual second 30 a new connection checks the committed row and replays
+the same event. SQLite's `total_changes` must stay at zero on that connection,
+so even replacing the row with identical values fails. A fresh reader checks
+the final state. Add `--fixture buggy` to see the duplicate. The attempts
+run sequentially against one temporary SQLite file.
 
 Run `python3 lab.py --scenario concurrent` to start two workers together on
 separate connections to one temporary SQLite file. SQLite serializes writes.
@@ -108,7 +118,7 @@ print the timeline. File scenarios run the same local handlers as the built-ins.
 Snapshots describe one complete order with increasing versions. Equal versions
 must carry identical data. In sequential scenarios, virtual seconds control order only, with ties in
 declaration order. There is no sleeping, expiry, network
-traffic, payment processing or real webhook input. Only final database state
-is checked. Intermediate states and external side effects are outside scope.
+traffic, payment processing or real webhook input. Acknowledgement loss is simulated locally.
+External side effects are outside scope.
 
 MIT licensed. See [LICENSE](LICENSE).
