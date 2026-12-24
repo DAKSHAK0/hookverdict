@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 31 tests
+Run the regression suite with `python3 -m unittest -v`. All 33 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -153,6 +153,11 @@ Version 1 includes `version`, `status`, `results` and `error`. Valid runs
 include `fixture` and one result per scenario in execution order. Runtime
 errors take precedence over assertion failures. Input errors have an empty
 results array and a top-level error with `type` and `message`.
+
+Unicode filenames work with `--file` and report the scenario as `custom`.
+JSON diagnostics omit local paths for scenario loading failures and
+temporary storage filesystem errors. Rerun without `--json` for local path details. Reports still include
+synthetic event labels and order data.
 
 Each result includes `scenario`, `status`, `expected`, `committed`, `schedule`
 and `error`. Rows are arrays of objects with `order_id`, `version` and `status`.

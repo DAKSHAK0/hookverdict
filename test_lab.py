@@ -328,6 +328,48 @@ class JsonTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(json.loads(result.stdout)["status"], "input_error")
 
+    def test_unicode_scenario_path_in_ci(self):
+        from examples.ci_report import run_report
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "返送-🧪.json"
+            path.write_bytes(CustomTests.example.read_bytes())
+            code, report = run_report("--file", path)
+            self.assertEqual(code, 0)
+            case, = report["results"]
+            self.assertEqual(case["scenario"], "custom")
+            self.assertEqual(case["committed"], case["expected"])
+            path.write_text("{")
+            for bad in (path.with_suffix(".missing"), path):
+                code, report = run_report("--file", bad)
+                self.assertEqual((code, report["status"]), (2, "input_error"))
+                message = report["error"]["message"]
+                self.assertIn("--file", message)
+                serialized = json.dumps(report, ensure_ascii=False)
+                self.assertNotIn(folder, serialized)
+                self.assertNotIn(bad.name, serialized)
+                self.assertIn(str(bad), cli("--file", bad).stderr)
+
+    def test_storage_path_only_in_plain_diagnostic(self):
+        with tempfile.TemporaryDirectory() as folder:
+            blocker = Path(folder) / "返送-🧪.json"
+            blocker.touch()
+            # A regular file cannot hold the temporary SQLite directory.
+            with patch.object(tempfile, "tempdir", str(blocker)):
+                report = self.run_failure("--scenario", "lost-ack")
+                err = StringIO()
+                with (patch.object(sys, "argv", ["lab.py", "--scenario", "lost-ack"]),
+                      redirect_stderr(err)):
+                    self.assertEqual(main(), 1)
+            self.assertIn(str(blocker), err.getvalue())
+            case, = report["results"]
+            self.assertEqual(report["status"], "runtime_error")
+            self.assertIsNone(case["committed"])
+            self.assertEqual(case["error"]["type"], "NotADirectoryError")
+            self.assertIn("storage", case["error"]["message"])
+            self.assertNotIn(folder, json.dumps(report, ensure_ascii=False))
+            self.assertNotIn(blocker.name, json.dumps(report, ensure_ascii=False))
+
     def test_storage_error(self):
         def read_only(db, event):
             db.execute("PRAGMA query_only = ON")

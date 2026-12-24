@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -138,7 +139,14 @@ class Outcome:
     error: dict | None = None
 
 
-def evaluate(fixture: str, scenario: Scenario) -> Outcome:
+def filesystem_reason(exc: OSError) -> str:
+    # Both str(exc) and custom strerror text can contain local paths.
+    if exc.errno is None:
+        return type(exc).__name__
+    return f"[Errno {exc.errno}] {os.strerror(exc.errno)}"
+
+
+def evaluate(fixture: str, scenario: Scenario, *, json_mode=False) -> Outcome:
     try:
         rows = replay(fixture, scenario)
     except ReplayMismatch as exc:
@@ -147,7 +155,10 @@ def evaluate(fixture: str, scenario: Scenario) -> Outcome:
             "checkpoint": exc.checkpoint, "retry_writes": exc.retry_writes,
         })
     except (OSError, sqlite3.Error, BrokenBarrierError, RuntimeError) as exc:
-        return Outcome("runtime_error", None, {"type": type(exc).__name__, "message": str(exc)})
+        message = str(exc)
+        if json_mode and isinstance(exc, OSError):
+            message = f"Temporary storage unavailable: {filesystem_reason(exc)}"
+        return Outcome("runtime_error", None, {"type": type(exc).__name__, "message": message})
     return Outcome("pass" if rows == [scenario.expected] else "assertion_failed", rows)
 
 
@@ -232,6 +243,9 @@ def main() -> int:
         try:
             scenario = Scenario(*load_case(path))
         except (OSError, ValueError, RecursionError) as exc:
+            if args.json:
+                reason = filesystem_reason(exc) if isinstance(exc, OSError) else str(exc)
+                parser.error(f"--file: {reason}")
             parser.error(f"{path}: {exc}")
         cases = {"custom": scenario}
     else:
@@ -240,7 +254,7 @@ def main() -> int:
     results = []
     status = "pass"
     for name, case in cases.items():
-        outcome = evaluate(args.fixture, case)
+        outcome = evaluate(args.fixture, case, json_mode=args.json)
         if outcome.status == "runtime_error" or status == "pass":
             status = outcome.status
         if args.json:
