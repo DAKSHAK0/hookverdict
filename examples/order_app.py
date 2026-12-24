@@ -1,0 +1,76 @@
+"""Tiny order projection with a transactional event ledger and a local HTTP demo."""
+
+import argparse
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+
+
+def initialize(db):
+    db.executescript("""
+        CREATE TABLE events (event_id TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE orders (
+            order_id TEXT PRIMARY KEY NOT NULL,
+            version INTEGER NOT NULL,
+            status TEXT NOT NULL
+        );
+    """)
+
+
+def receive(db, event):
+    """Call inside one transaction. The HTTP adapter commits before responding."""
+    receipt = db.execute("""
+        INSERT INTO events VALUES (:event_id) ON CONFLICT(event_id) DO NOTHING
+    """, event)
+    if receipt.rowcount == 0:
+        return
+    db.execute("""
+        INSERT INTO orders VALUES (:order_id, :version, :status)
+        ON CONFLICT(order_id) DO UPDATE
+        SET version = excluded.version, status = excluded.status
+        WHERE excluded.version > orders.version
+    """, event)
+
+
+def naive_receive(db, event):
+    """Before: replacing rows hides duplicate writes and lets old snapshots win."""
+    db.execute("INSERT OR REPLACE INTO events VALUES (:event_id)", event)
+    db.execute("INSERT OR REPLACE INTO orders VALUES (:order_id, :version, :status)", event)
+
+
+def demo(receiver):
+    from dataclasses import asdict
+    from examples.local_receiver import loopback_post
+    from lab import CREATE, SHIP
+
+    # Expected facts are independent of the callback and checked after every POST.
+    attempts = [
+        ("first", SHIP, 2, [("evt-2",)]),
+        ("duplicate", SHIP, 0, [("evt-2",)]),
+        ("late", CREATE, 1, [("evt-1",), ("evt-2",)]),
+    ]
+    passed = True
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "orders.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            initialize(db)
+        for label, event, expected_writes, expected_events in attempts:
+            status, writes = loopback_post(path, receiver, asdict(event))
+            with closing(sqlite3.connect(path)) as reader:
+                events = reader.execute("SELECT event_id FROM events ORDER BY event_id").fetchall()
+                orders = reader.execute("SELECT order_id, version, status FROM orders").fetchall()
+
+            ledger_ok = events == expected_events
+            order_ok = orders == [("order-1", 2, "shipped")]
+            ok = status == 204 and writes == expected_writes and ledger_ok and order_ok
+            print(f"{'PASS' if ok else 'FAIL'} {label} HTTP={status} writes={writes}/{expected_writes} "
+                  f"ledger={'ok' if ledger_ok else 'mismatch'} order={'ok' if order_ok else 'mismatch'}")
+            passed = passed and ok
+    return passed
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--before", action="store_true", help="run the deliberately faulty callback")
+    raise SystemExit(0 if demo(naive_receive if parser.parse_args().before else receive) else 1)
