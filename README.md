@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 52 tests
+Run the regression suite with `python3 -m unittest -v`. All 54 tests
 should pass, including checks for the deliberate failures.
 
 ## From delivery to committed state
@@ -103,6 +103,41 @@ The corrected conflict passes with HTTP 409. No event IDs, payloads,
 headers or database rows appear in the summary. A `runtime_error` (exit 1)
 includes a generic error and only completed checks. Invalid arguments
 with `--json` return the lab's `input_error` (exit 2) without a `report` field.
+
+### One-minute demo: catch drift behind HTTP 204
+
+The [Hookdeck CLI](https://github.com/hookdeck/hookdeck-cli#readme) forwards
+events to local servers and supports retries. HookVerdict complements that
+workflow by comparing committed SQLite checks across synthetic runs.
+The duplicate returns HTTP 204 both times, but the faulty handler writes twice.
+
+From the checkout root in a POSIX shell, save a passing run, try the faulty
+handler, then run the corrected handler again.
+
+```sh
+baseline=$(mktemp)
+python3 -m examples.order_app --json > "$baseline"
+python3 -m examples.order_app --before --baseline "$baseline" || test "$?" -eq 1
+python3 -m examples.order_app --baseline "$baseline"           # exit 0
+python3 -m examples.order_app --baseline "$baseline" --json    # CI
+```
+
+The first comparison includes `DRIFT duplicate writes 0 -> 2` and
+`DRIFT late order_ok True -> False`. The corrected run prints `Current: pass`
+and `MATCH`. The comparison covers HTTP status, SQLite write counts, and
+whether the ledger and order match their expected snapshots. Two different
+incorrect rows can produce the same mismatch verdict.
+
+With `--baseline FILE --json`, the v1
+`order_comparison` report includes current `results`, `current_status` and
+`changes` with each changed scenario, field, baseline value and current value.
+An empty list means a match. A runtime failure yields `null` for `changes`.
+Only a passing match exits 0. Any change, including a fix, or a failing
+current run exits 1. Review changes before saving a fresh baseline with
+`--json` alone. Incomplete reports, changed expectations and comparison
+reports are invalid baselines (exit 2).
+
+### Adapt the order handler
 
 To reuse the pattern, copy `check_ledger`, `initialize` and `receive` from the example with `import json`.
 Create the tables once on a fresh database. For each validated snapshot,

@@ -64,27 +64,31 @@ def naive_receive(db, event):
     db.execute("INSERT OR REPLACE INTO orders VALUES (:order_id, :version, :status)", event)
 
 
-def _replay(receiver, results=None):
+def _attempts():
     from dataclasses import asdict
-    from examples.local_receiver import loopback_post
     from lab import CREATE, SHIP
 
     # Expected facts are independent of the callback and checked after every POST.
     shipped, created = asdict(SHIP), asdict(CREATE)
     first = {"evt-2": shipped}
     both = {"evt-1": created, **first}
-    attempts = [
+    return [
         ("first", shipped, 204, 2, first),
         ("duplicate", shipped, 204, 0, first),
         ("late", created, 204, 1, both),
         ("conflict", dict(shipped, status="cancelled"), 409, 0, both),
     ]
+
+
+def _replay(receiver, results=None):
+    from examples.local_receiver import loopback_post
+
     passed = True
     with TemporaryDirectory() as folder:
         path = Path(folder) / "orders.sqlite"
         with closing(sqlite3.connect(path)) as db:
             initialize(db)
-        for label, event, expected_status, expected_writes, expected_events in attempts:
+        for label, event, expected_status, expected_writes, expected_events in _attempts():
             status, writes = loopback_post(path, receiver, event, quiet_errors=results is not None)
             with closing(sqlite3.connect(path)) as reader:
                 receipts = reader.execute("SELECT event_id, payload FROM events")
@@ -108,8 +112,8 @@ def _replay(receiver, results=None):
     return passed
 
 
-def demo(receiver, *, json_mode=False):
-    if not json_mode:
+def demo(receiver, *, json_mode=False, baseline=None):
+    if not json_mode and baseline is None:
         return _replay(receiver)
 
     results = []
@@ -121,18 +125,48 @@ def demo(receiver, *, json_mode=False):
         passed = False
         status = "runtime_error"
         error = {"type": "DemoError", "message": "Order demo interrupted. Check local SQLite and loopback access."}
-    print(json.dumps({
-        "version": 1, "report": "order_summary", "status": status,
-        "results": results, "error": error,
-    }))
+    report = {"version": 1, "report": "order_summary", "status": status,
+              "results": results, "error": error}
+    if baseline is not None:
+        from examples.order_baseline import changes
+
+        diff = None if error else changes(baseline, results)
+        passed = passed and not diff
+        report.update(report="order_comparison", changes=diff, current_status=status)
+        if diff:
+            report["status"] = "assertion_failed"
+        if not json_mode:
+            print(f"Current: {status}")
+            if error:
+                print(error["message"])
+            elif not diff:
+                print("MATCH")
+            else:
+                for item in diff:
+                    print(f"DRIFT {item['scenario']} {item['field']} "
+                          f"{item['baseline']} -> {item['current']}")
+    if json_mode:
+        print(json.dumps(report))
     return passed
 
 
 if __name__ == "__main__":
-    from lab import LabParser
+    from lab import LabParser, SelectOnce
+    from examples.order_baseline import load_baseline
 
     parser = LabParser(description=__doc__)
-    parser.add_argument("--before", action="store_true", help="run the deliberately faulty callback")
+    # Preserve the former unambiguous argparse abbreviation.
+    parser.add_argument("--before", "--b", action="store_true", help="run the deliberately faulty callback")
     parser.add_argument("--json", action="store_true", help="emit database verdicts without payloads")
+    parser.add_argument("--baseline", action=SelectOnce, type=Path, metavar="FILE",
+                        help="compare with a saved --json summary and fail on drift")
     args = parser.parse_args()
-    raise SystemExit(0 if demo(naive_receive if args.before else receive, json_mode=args.json) else 1)
+    baseline = None
+    if args.baseline is not None:
+        try:
+            baseline = load_baseline(args.baseline, _attempts())
+        except (OSError, ValueError, RecursionError):
+            message = "Use a readable, complete order_summary v1 from --json as the baseline."
+            parser.input_error(message, message)
+    passed = demo(naive_receive if args.before else receive, json_mode=args.json, baseline=baseline)
+    raise SystemExit(0 if passed else 1)

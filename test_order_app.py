@@ -24,6 +24,67 @@ class OrderAppTests(unittest.TestCase):
         self.assertEqual(process.stderr, "")
         return json.loads(process.stdout)
 
+    def test_baseline_comparison(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "private-marker.json"
+            good = self.run_json(code=0)
+            path.write_text(json.dumps(good), encoding="utf-8")
+            args = ("--baseline", str(path))
+            match = self.run_json(*args, code=0)
+            self.assertEqual(match, dict(good, report="order_comparison",
+                                         changes=[], current_status="pass"))
+
+            bad = self.run_json("--before", code=1)
+            drift = self.run_json(*args, "--before", code=1)
+            self.assertEqual(drift["status"], "assertion_failed")
+            self.assertEqual(drift["results"], bad["results"])
+            self.assertEqual(drift["changes"], [
+                {"scenario": label, "field": field, "baseline": old, "current": new}
+                for label, field, old, new in [
+                    ("duplicate", "writes", 0, 2),
+                    ("late", "writes", 1, 2), ("late", "order_ok", True, False),
+                    ("conflict", "http_status", 409, 204), ("conflict", "writes", 0, 2),
+                    ("conflict", "ledger_ok", True, False), ("conflict", "order_ok", True, False),
+                ]
+            ])
+            self.assertNotIn("private-marker", str(drift))
+            self.assertEqual(json.loads(path.read_text()), good)
+
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            same = self.run_json(*args, "--b", code=1)
+            self.assertEqual(same["changes"], [])
+            self.assertEqual(same["status"], "assertion_failed")
+            fixed = self.run_json(*args, code=1)
+            self.assertEqual(fixed["current_status"], "pass")
+            self.assertEqual(fixed["status"], "assertion_failed")
+            self.assertEqual(fixed["changes"][0]["current"], 0)
+
+    def test_invalid_baselines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "private-marker.json"
+            args = ("--baseline", str(path))
+            good = self.run_json(code=0)
+            rows = good["results"]
+            for value in [None, "invalid", '{"version":1,' + json.dumps(good)[1:],
+                          json.dumps(dict(good, results=rows[:-1])),
+                          json.dumps(dict(good, results=rows[::-1])),
+                          json.dumps(dict(good, version=True)),
+                          json.dumps(dict(good, status="assertion_failed")),
+                          json.dumps(dict(good, payload="private-marker"))]:
+                if value is not None:
+                    path.write_text(value, encoding="utf-8")
+                report = self.run_json(*args, code=2)
+                self.assertEqual(report["status"], "input_error")
+                self.assertEqual(report["results"], [])
+                self.assertNotIn("private-marker", str(report))
+            for change in [dict(writes=False), dict(order_ok=1), dict(expected_writes=2),
+                           dict(status="assertion_failed"), dict(ledger_ok=False)]:
+                altered = [rows[0], dict(rows[1], **change), *rows[2:]]
+                path.write_text(json.dumps(dict(good, results=altered)), encoding="utf-8")
+                self.assertEqual(self.run_json(*args, code=2)["status"], "input_error")
+            path.write_text(json.dumps(good), encoding="utf-8")
+            self.assertEqual(self.run_json(*args, *args, code=2)["status"], "input_error")
+
     def test_json_database_verdicts(self):
         for before in (False, True):
             with self.subTest(before=before):
@@ -79,6 +140,14 @@ class OrderAppTests(unittest.TestCase):
         self.assertEqual(report["status"], "runtime_error")
         self.assertEqual(report["error"]["type"], "DemoError")
         self.assertEqual([r["scenario"] for r in report["results"]], ["first", "duplicate"])
+
+        baseline = self.run_json(code=0)["results"]
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            self.assertFalse(demo(broken, json_mode=True, baseline=baseline))
+        self.assertEqual(err.getvalue(), "")
+        comparison = json.loads(out.getvalue())
+        self.assertEqual(comparison, dict(report, report="order_comparison",
+                                          current_status="runtime_error", changes=None))
 
     def test_id_only_ledger_is_preserved(self):
         with tempfile.TemporaryDirectory() as folder:
