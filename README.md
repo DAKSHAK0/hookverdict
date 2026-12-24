@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 35 tests
+Run the regression suite with `python3 -m unittest -v`. All 39 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -169,6 +169,28 @@ state was unavailable. The schedule lists planned deliveries with `at`,
 `type` and `message`. A lost-ack checkpoint violation also reports
 `checkpoint` and `retry_writes` (null before retry). Check the status even
 when rows match, since an identical rewrite can fail the write-count check.
+
+## Same event ID, different amount
+
+Run `python3 -m examples.id_conflict` to try a separate, opt-in
+[SQLite policy check](examples/id_conflict.py). Each case sends two synthetic
+requests directly to a Python function. Both start with `evt-1` for 1200 cents.
+
+| Second request | Required decision | Committed amount | Retry writes |
+| --- | --- | --- | --- |
+| Same ID, 1200 cents | `duplicate` | 1200 | 0 |
+| Same ID, 1500 cents | `conflict` | 1200 | 0 |
+
+This example treats the original amount as immutable. It exits 1 if the
+receiver silently labels a conflict as a duplicate, changes the stored amount,
+or otherwise violates the table. To test your own local callback, pass it to
+`check_policy(receiver)`. It receives a SQLite connection and a dictionary
+with `event_id` and `amount_cents`. The supplied table is
+`events(event_id TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL)`.
+Insert the first request and return `accepted`. In your CI script, use
+`raise SystemExit(0 if check_policy(receiver) else 1)` to propagate failures.
+The harness owns the transaction and checks each commit on a fresh connection.
+The order CLI and its JSON schema remain separate from this example.
 
 ## Test your own local receiver
 
