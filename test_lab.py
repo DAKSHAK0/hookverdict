@@ -4,6 +4,10 @@ import tempfile
 import subprocess
 import sys
 import unittest
+from threading import Barrier
+from unittest.mock import patch
+
+from order_service import correct
 
 from lab import CREATE, SHIP, SCENARIOS, Scenario, replay
 
@@ -21,6 +25,30 @@ class OutcomeTests(unittest.TestCase):
         self.assertEqual(case.deliveries, ((0, CREATE), (1, CREATE)))
         self.assertEqual(replay("correct", case), [("order-1", 1, "created")])
         self.assertEqual(replay("buggy", case), [("order-1", 1, "created")] * 2)
+
+    def test_concurrent_duplicate(self):
+        case = SCENARIOS["concurrent"]
+        self.assertEqual(case.deliveries, ((0, CREATE), (0, CREATE)))
+        connections = []
+        ready = Barrier(2, timeout=3)
+
+        def observe(db, event):
+            connections.append(db)
+            ready.wait()
+            correct(db, event)
+
+        with patch.dict("order_service.HANDLERS", correct=observe):
+            self.assertEqual(replay("correct", case), [("order-1", 1, "created")])
+        self.assertIsNot(connections[0], connections[1])
+        self.assertEqual(replay("buggy", case), [("order-1", 1, "created")] * 2)
+
+    def test_concurrent_worker_error_is_not_a_pass(self):
+        def fail(db, event):
+            raise RuntimeError("delivery failed")
+
+        with patch.dict("order_service.HANDLERS", correct=fail):
+            with self.assertRaisesRegex(RuntimeError, "delivery failed"):
+                replay("correct", SCENARIOS["concurrent"])
 
     def test_late_retry(self):
         case = SCENARIOS["delayed"]
@@ -45,12 +73,13 @@ class OutcomeTests(unittest.TestCase):
             "PASS correct/duplicate deliveries=2 orders=1",
             "PASS correct/delayed deliveries=3 orders=1",
             "PASS correct/out-of-order deliveries=2 orders=1",
+            "PASS correct/concurrent deliveries=2 orders=1",
         ])
 
     def test_failure_cli(self):
         result = cli("--fixture", "buggy")
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stdout.count("FAIL "), 3)
+        self.assertEqual(result.stdout.count("FAIL "), 4)
         self.assertIn("+3600s evt-1", result.stdout)
         self.assertIn("expected 1 row: [('order-1', 2, 'shipped')]", result.stdout)
         self.assertIn("actual 1 row(s): [('order-1', 1, 'created')]", result.stdout)

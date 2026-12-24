@@ -1,10 +1,13 @@
 """Replay local deliveries and compare committed SQLite rows to a fixed outcome."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Barrier
 
 from scenario_file import load_case
 
@@ -15,6 +18,7 @@ from order_service import Event, HANDLERS, initialize
 class Scenario:
     deliveries: tuple[tuple[int, Event], ...]
     expected: tuple[str, int, str]
+    concurrent: bool = False
 
     def timeline(self) -> list[tuple[int, Event]]:
         return sorted(self.deliveries, key=lambda item: item[0])
@@ -28,12 +32,39 @@ SCENARIOS = {
     "delayed": Scenario(((0, CREATE), (5, SHIP), (3600, CREATE)),
                         ("order-1", 2, "shipped")),
     "out-of-order": Scenario(((0, SHIP), (5, CREATE)), ("order-1", 2, "shipped")),
+    "concurrent": Scenario(((0, CREATE), (0, CREATE)), ("order-1", 1, "created"),
+                           concurrent=True),
 }
 
 QUERY = "SELECT order_id, version, status FROM orders ORDER BY rowid"
 
 
+def replay_concurrent(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
+    workers = len(scenario.deliveries)
+    start = Barrier(workers, timeout=5)
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "orders.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            initialize(db, fixture)
+
+        def deliver(event: Event) -> None:
+            with closing(sqlite3.connect(path)) as connection:
+                start.wait()
+                with connection:
+                    HANDLERS[fixture](connection, event)
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(deliver, event) for _, event in scenario.deliveries]
+            for future in futures:
+                future.result()  # A failed worker must never count as deduplication.
+
+        with closing(sqlite3.connect(path)) as reader:
+            return reader.execute(QUERY).fetchall()
+
+
 def replay(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
+    if scenario.concurrent:
+        return replay_concurrent(fixture, scenario)
     handler = HANDLERS[fixture]
     with closing(sqlite3.connect(":memory:")) as db:
         initialize(db, fixture)

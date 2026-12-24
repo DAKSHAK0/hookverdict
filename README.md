@@ -15,12 +15,13 @@ cd hookverdict
 python3 lab.py
 ```
 
-The default fixture passes all three checks and exits 0.
+The default fixture passes all four checks and exits 0.
 
 ```text
 PASS correct/duplicate deliveries=2 orders=1
 PASS correct/delayed deliveries=3 orders=1
 PASS correct/out-of-order deliveries=2 orders=1
+PASS correct/concurrent deliveries=2 orders=1
 ```
 
 Try the deliberate failure.
@@ -40,7 +41,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 11 tests
+Run the regression suite with `python3 -m unittest -v`. All 13 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -54,8 +55,14 @@ every selected outcome and exits 1 for any mismatch. Invalid arguments exit 2.
 | duplicate | 0 create, 1 same create | v1 created | Two created rows |
 | delayed | 0 create, 5 ship, 3600 retry create | v2 shipped | Shipped row plus another created row |
 | out-of-order | 0 ship, 5 create | v2 shipped | One stale v1 created row |
+| concurrent | 0 two workers deliver the same create | v1 created | Two created rows |
 
-Each scenario gets a fresh in-memory database. Each delivery commits separately.
+Run `python3 lab.py --scenario concurrent` to start two workers together on
+separate connections to one temporary SQLite file. SQLite serializes writes.
+Both workers must finish successfully before a fresh connection checks the
+committed rows. The temporary directory is then removed.
+
+Other scenarios use a fresh in-memory database. Each delivery commits separately.
 The final query must match the full one-element list of expected tuples.
 A count alone would miss the stale status in the last case.
 
@@ -95,8 +102,8 @@ print the timeline. File scenarios run the same local handlers as the built-ins.
 ## Limits
 
 Snapshots describe one complete order with increasing versions. Equal versions
-must carry identical data. Virtual seconds control order only, with ties in
-declaration order. There is no sleeping, expiry, parallel execution, network
+must carry identical data. In sequential scenarios, virtual seconds control order only, with ties in
+declaration order. There is no sleeping, expiry, network
 traffic, payment processing or real webhook input. Only final database state
 is checked. Intermediate states and external side effects are outside scope.
 
