@@ -8,6 +8,9 @@ database contain exactly one order?
 
 Use Python 3.10+ with the standard library sqlite3 module and SQLite 3.24+
 for UPSERT. No packages, credentials or running services are needed.
+The default run needs two worker threads and a writable temporary directory.
+For an in-memory check, run `python3 lab.py --scenario duplicate` inside the checkout.
+
 From the parent of a checkout named `hookverdict`, run
 
 ```sh
@@ -41,14 +44,15 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 13 tests
+Run the regression suite with `python3 -m unittest -v`. All 15 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
 
 Select a row with `--scenario NAME` or run all with `--scenario all`.
 Use `--fixture correct` (default) or `--fixture buggy`. The CLI reports
-every selected outcome and exits 1 for any mismatch. Invalid arguments exit 2.
+every selected outcome and exits 1 for any mismatch
+or database or temporary storage error. Invalid arguments exit 2.
 
 | Name | Deliveries in virtual seconds | Expected single row | Buggy outcome |
 | --- | --- | --- | --- |

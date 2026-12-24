@@ -1,3 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 import json
 import tempfile
@@ -9,7 +12,7 @@ from unittest.mock import patch
 
 from order_service import correct
 
-from lab import CREATE, SHIP, SCENARIOS, Scenario, replay
+from lab import CREATE, SHIP, SCENARIOS, Scenario, main, replay
 
 
 def cli(*args):
@@ -42,13 +45,33 @@ class OutcomeTests(unittest.TestCase):
         self.assertIsNot(connections[0], connections[1])
         self.assertEqual(replay("buggy", case), [("order-1", 1, "created")] * 2)
 
-    def test_concurrent_worker_error_is_not_a_pass(self):
-        def fail(db, event):
-            raise RuntimeError("delivery failed")
+    def test_concurrent_rejects_mixed_times(self):
+        with self.assertRaisesRegex(ValueError, "single timestamp"):
+            replace(SCENARIOS["delayed"], concurrent=True)
 
-        with patch.dict("order_service.HANDLERS", correct=fail):
+    def test_concurrent_worker_error_is_not_a_pass(self):
+        second = replace(CREATE, event_id="second")
+        case = replace(SCENARIOS["concurrent"], deliveries=((0, CREATE), (0, second)))
+
+        def fail_second(db, event):
+            if event == second:
+                raise RuntimeError("delivery failed")
+            correct(db, event)
+
+        with patch.dict("order_service.HANDLERS", correct=fail_second):
             with self.assertRaisesRegex(RuntimeError, "delivery failed"):
-                replay("correct", SCENARIOS["concurrent"])
+                replay("correct", case)
+
+    def test_unwritable_temp_directory(self):
+        out, err = StringIO(), StringIO()
+        with (
+            patch.object(sys, "argv", ["lab.py", "--scenario", "concurrent"]),
+            patch("lab.TemporaryDirectory", side_effect=PermissionError("temp unavailable")),
+            redirect_stdout(out), redirect_stderr(err),
+        ):
+            self.assertEqual(main(), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("ERROR correct/concurrent: PermissionError: temp unavailable", err.getvalue())
 
     def test_late_retry(self):
         case = SCENARIOS["delayed"]

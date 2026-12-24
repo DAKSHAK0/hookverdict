@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Barrier
+import sys
+from threading import Barrier, BrokenBarrierError
 
 from scenario_file import load_case
 
@@ -19,6 +20,10 @@ class Scenario:
     deliveries: tuple[tuple[int, Event], ...]
     expected: tuple[str, int, str]
     concurrent: bool = False
+
+    def __post_init__(self):
+        if self.concurrent and len({second for second, _ in self.deliveries}) != 1:
+            raise ValueError("concurrent deliveries require a single timestamp")
 
     def timeline(self) -> list[tuple[int, Event]]:
         return sorted(self.deliveries, key=lambda item: item[0])
@@ -75,7 +80,11 @@ def replay(fixture: str, scenario: Scenario) -> list[tuple[str, int, str]]:
 
 
 def check(fixture: str, name: str, scenario: Scenario) -> bool:
-    rows = replay(fixture, scenario)
+    try:
+        rows = replay(fixture, scenario)
+    except (OSError, sqlite3.Error, BrokenBarrierError) as exc:
+        print(f"ERROR {fixture}/{name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
     passed = rows == [scenario.expected]
     result = "PASS" if passed else "FAIL"
     print(f"{result} {fixture}/{name} deliveries={len(scenario.deliveries)} orders={len(rows)}")
@@ -93,7 +102,11 @@ def main() -> int:
     parser.add_argument("--fixture", choices=HANDLERS, default="correct")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--file", type=Path, help="local JSON scenario")
-    selection.add_argument("--scenario", choices=[*SCENARIOS, "all"], default="all")
+    selection.add_argument(
+        "--scenario", choices=[*SCENARIOS, "all"], default="all",
+        help="default: all scenarios. The concurrent case requires a writable "
+             "temporary directory for SQLite.",
+    )
     args = parser.parse_args()
     if args.file:
         try:
