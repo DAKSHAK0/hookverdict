@@ -45,8 +45,31 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 40 tests
+Run the regression suite with `python3 -m unittest -v`. All 44 tests
 should pass, including checks for the deliberate failures.
+
+## Compare scenarios without printing event data
+
+Run `python3 lab.py --table` for the correct fixture. To see a failing
+comparison, run `python3 lab.py --table --fixture buggy` (exit 1).
+
+```text
+FIXTURE   SCENARIO      EXPECTED  OBSERVED  RESULT  DETAIL
+buggy     duplicate            1         2  FAIL    row count
+buggy     delayed              1         2  FAIL    row count
+buggy     out-of-order         1         1  FAIL    version, status
+buggy     concurrent           1         2  FAIL    row count
+buggy     lost-ack             1         2  FAIL    row count
+```
+
+EXPECTED and OBSERVED count committed rows. The out-of-order case has the
+right count but fails because two fields differ. A dash under OBSERVED means
+the state was unavailable. DETAIL shows field names or a short reason.
+The table omits payload values, identifiers, paths and raw errors.
+
+Use `--scenario` to select a built-in case or try
+`python3 lab.py --table --file examples/return.json`. Choose either `--table`
+or `--json`. Exit codes stay the same.
 
 ## Schedules
 

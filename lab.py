@@ -184,6 +184,28 @@ def print_outcome(fixture: str, name: str, scenario: Scenario, outcome: Outcome)
         print(f"  actual {len(rows)} row(s): {rows}")
 
 
+TABLE_FORMAT = "{:<8}  {:<12}  {:>8}  {:>8}  {:<6}  {}"
+
+
+def print_table_row(fixture, name, scenario, outcome):
+    # Only report counts and fixed labels, never data or exception text.
+    rows = outcome.rows
+    observed = "-" if rows is None else len(rows)
+    verdict = {"pass": "PASS", "assertion_failed": "FAIL", "runtime_error": "ERROR"}
+    if rows is None:
+        detail = "replay unavailable"
+    elif outcome.error:
+        detail = ("first commit" if outcome.error["checkpoint"] == "before_retry"
+                  else "retry wrote data")
+    elif len(rows) != 1:
+        detail = "row count"
+    else:
+        fields = ("order_id", "version", "status")
+        detail = ", ".join(field for field, expected, actual in zip(fields, scenario.expected, rows[0])
+                           if expected != actual) or "-"
+    print(TABLE_FORMAT.format(fixture, name, 1, observed, verdict[outcome.status], detail))
+
+
 def json_result(name, scenario, outcome):
     def order(row):
         return dict(zip(("order_id", "version", "status"), row))
@@ -202,7 +224,7 @@ class LabParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse can include arbitrary arguments and paths in its diagnostics.
         safe = "Invalid arguments. See --help."
-        for flag in ("--file", "--scenario", "--fixture", "--json"):
+        for flag in ("--file", "--scenario", "--fixture", "--json", "--table"):
             if message.startswith(f"argument {flag}:"):
                 safe = f"Check the value for {flag}. See --help."
                 break
@@ -210,11 +232,13 @@ class LabParser(argparse.ArgumentParser):
 
     def input_error(self, message, json_message):
         # Parsing can fail before argparse has visited the output flag.
-        options = (arg.partition("=")[0] for arg in sys.argv[1:])
+        options = [arg.partition("=")[0] for arg in sys.argv[1:]]
         if any(option in ("--j", "--js", "--jso", "--json") for option in options):
             print(json.dumps({"version": 1, "status": "input_error", "results": [],
                               "error": {"type": "InputError", "message": json_message}}))
             self.exit(2)
+        if any(option.startswith("--t") and "--table".startswith(option) for option in options):
+            self.exit(2, f"Input error: {json_message}\n")
         super().error(message)
 
 
@@ -230,7 +254,10 @@ class SelectOnce(argparse.Action):
 
 def main() -> int:
     parser = LabParser(description=__doc__)
-    parser.add_argument("--json", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--table", action="store_true",
+                        help="compare row counts and outcomes without payload values")
+    output.add_argument("--json", action="store_true",
                         help="emit one JSON report with expected and committed rows and failure status")
     parser.add_argument("--fixture", choices=HANDLERS, action=SelectOnce,
                         help="use at most once (default: correct)")
@@ -255,12 +282,16 @@ def main() -> int:
         try:
             scenario = Scenario(*load_case(path))
         except (OSError, ValueError, RecursionError) as exc:
+            if args.table:
+                parser.input_error(str(exc), "Check --file access and the UTF-8 JSON scenario schema.")
             reason = filesystem_reason(exc) if isinstance(exc, OSError) else str(exc)
             parser.input_error(f"{path}: {exc}", f"--file: {reason}")
         cases = {"custom": scenario}
     else:
         cases = SCENARIOS if args.scenario == "all" else {args.scenario: SCENARIOS[args.scenario]}
 
+    if args.table:
+        print(TABLE_FORMAT.format("FIXTURE", "SCENARIO", "EXPECTED", "OBSERVED", "RESULT", "DETAIL"))
     results = []
     status = "pass"
     for name, case in cases.items():
@@ -269,6 +300,8 @@ def main() -> int:
             status = outcome.status
         if args.json:
             results.append(json_result(name, case, outcome))
+        elif args.table:
+            print_table_row(args.fixture, name, case, outcome)
         else:
             print_outcome(args.fixture, name, case, outcome)
     if args.json:

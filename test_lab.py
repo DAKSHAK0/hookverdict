@@ -437,3 +437,74 @@ class JsonTests(unittest.TestCase):
             self.assertEqual(case["committed"], case["expected"] if writes else [])
             self.assertEqual(case["error"]["checkpoint"], checkpoint)
             self.assertEqual(case["error"]["retry_writes"], writes)
+
+
+class TableTests(unittest.TestCase):
+    def test_all_scenarios(self):
+        for fixture, code, verdict in [("correct", 0, "PASS"), ("buggy", 1, "FAIL")]:
+            result = cli("--table", "--fixture", fixture)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual(result.stderr, "")
+            header, *rows = [line.split() for line in result.stdout.splitlines()]
+            self.assertEqual(header, "FIXTURE SCENARIO EXPECTED OBSERVED RESULT DETAIL".split())
+            self.assertEqual([row[1] for row in rows], list(SCENARIOS))
+            for row in rows:
+                observed = "2" if fixture == "buggy" and row[1] != "out-of-order" else "1"
+                self.assertEqual(row[:5], [fixture, row[1], "1", observed, verdict])
+            if fixture == "buggy":
+                self.assertIn("version, status", result.stdout)
+                self.assertIn("row count", result.stdout)
+
+    def test_custom_values_and_paths_stay_private(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "private.json"
+            data = json.loads(CustomTests.example.read_text())
+            data["order_id"] = "private-order"
+            data["deliveries"][0]["id"] = "private-event"
+            data["expected"]["status"] = "private-status"
+            path.write_text(json.dumps(data))
+            result = cli("--table", "--file", path)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.stdout.splitlines()[1].split(),
+                             ["correct", "custom", "1", "1", "FAIL", "status"])
+            for args in [("--table", "--file", str(path) + ".missing"),
+                         ("--fiel", path, "--tab")]:
+                result = cli(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("private", result.stderr)
+                self.assertNotIn(folder, result.stderr)
+
+            path.write_bytes(b"\xff")
+            invalid = cli("--table", "--file", path)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertIn("UTF-8", invalid.stderr)
+            self.assertNotIn("0xff", invalid.stderr)
+
+    def test_json_and_table_are_exclusive(self):
+        for args in [("--json", "--table"), ("--table", "--json")]:
+            result = cli(*args)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(json.loads(result.stdout)["status"], "input_error")
+            self.assertEqual(result.stderr, "")
+
+    def test_checkpoint_and_runtime_failures(self):
+        def rewrite(db, event):
+            db.execute("INSERT OR REPLACE INTO orders VALUES (?, ?, ?)",
+                       (event.order_id, event.version, event.status))
+
+        for fault, expected in [
+            (patch.dict("order_service.HANDLERS", correct=lambda db, event: None),
+             "1 0 FAIL first commit"),
+            (patch.dict("order_service.HANDLERS", correct=rewrite), "1 1 FAIL retry wrote data"),
+            (patch("lab.TemporaryDirectory", side_effect=PermissionError("private-path")),
+             "1 - ERROR replay unavailable"),
+        ]:
+            out, err = StringIO(), StringIO()
+            with (fault, patch.object(sys, "argv", ["lab.py", "--table", "--scenario", "lost-ack"]),
+                  redirect_stdout(out), redirect_stderr(err)):
+                self.assertEqual(main(), 1)
+            self.assertEqual(err.getvalue(), "")
+            self.assertEqual(out.getvalue().splitlines()[1].split(),
+                             ["correct", "lost-ack", *expected.split()])
