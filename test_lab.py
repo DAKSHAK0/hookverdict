@@ -323,6 +323,37 @@ class JsonTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
         return json.loads(out.getvalue())
 
+    def test_invocation_errors_do_not_echo_paths_in_json(self):
+        for path in ["/synthetic/返品 café/input.json", r"C:\synthetic\orders\input.json"]:
+            for args in [("--json", "--fiel", path), ("--fixture", path, "--json"),
+                         ("--json", f"--scenario={path}"), (f"--fiel={path}", "--json"),
+                         ("--json", "--", path), ("--json", "--file", path, path),
+                         (f"--json={path}",)]:
+                with self.subTest(args=args):
+                    result = cli(*args)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr, "")
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["status"], "input_error")
+                    self.assertEqual(report["results"], [])
+                    self.assertNotIn("synthetic", result.stdout)
+                    self.assertIn("--help", report["error"]["message"])
+
+    def test_missing_value_and_plain_argparse_diagnostics(self):
+        result = cli("--file", "--json")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, "")
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], "input_error")
+        self.assertIn("--file", report["error"]["message"])
+        plain = cli("--fiel", "/synthetic/input.json")
+        self.assertEqual(plain.returncode, 2)
+        self.assertEqual(plain.stdout, "")
+        self.assertIn("--fiel /synthetic/input.json", plain.stderr)
+        help_result = cli("--help")
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn("usage:", help_result.stdout)
+
     def test_abbreviated_json_flag_on_parse_error(self):
         result = cli("--scenario", "unknown", "--js")
         self.assertEqual(result.returncode, 2)

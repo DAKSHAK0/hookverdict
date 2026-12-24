@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 33 tests
+Run the regression suite with `python3 -m unittest -v`. All 35 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -152,7 +152,9 @@ Expect exit 1 and `status` equal to `assertion_failed`. In `results[0]`,
 Version 1 includes `version`, `status`, `results` and `error`. Valid runs
 include `fixture` and one result per scenario in execution order. Runtime
 errors take precedence over assertion failures. Input errors have an empty
-results array and a top-level error with `type` and `message`.
+results array and a top-level error with `type` and `message`. With `--json`,
+misspelled options and missing values also return `input_error` without
+echoing the supplied arguments. Use `--help` to check the syntax.
 
 Unicode filenames work with `--file` and report the scenario as `custom`.
 JSON diagnostics omit local paths for scenario loading failures and

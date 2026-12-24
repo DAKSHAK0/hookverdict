@@ -200,10 +200,20 @@ def json_result(name, scenario, outcome):
 
 class LabParser(argparse.ArgumentParser):
     def error(self, message):
+        # argparse can include arbitrary arguments and paths in its diagnostics.
+        safe = "Invalid arguments. See --help."
+        for flag in ("--file", "--scenario", "--fixture", "--json"):
+            if message.startswith(f"argument {flag}:"):
+                safe = f"Check the value for {flag}. See --help."
+                break
+        self.input_error(message, safe)
+
+    def input_error(self, message, json_message):
         # Parsing can fail before argparse has visited the output flag.
-        if any(arg.startswith("--j") and "--json".startswith(arg) for arg in sys.argv[1:]):
+        options = (arg.partition("=")[0] for arg in sys.argv[1:])
+        if any(option in ("--j", "--js", "--jso", "--json") for option in options):
             print(json.dumps({"version": 1, "status": "input_error", "results": [],
-                              "error": {"type": "InputError", "message": message}}))
+                              "error": {"type": "InputError", "message": json_message}}))
             self.exit(2)
         super().error(message)
 
@@ -213,7 +223,8 @@ class SelectOnce(argparse.Action):
 
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest) is not None:
-            parser.error(f"{self.option_strings[0]} may only be used once. Run each selection separately.")
+            message = f"{self.option_strings[0]} may only be used once. Run each selection separately."
+            parser.input_error(message, message)
         setattr(namespace, self.dest, values)
 
 
@@ -238,15 +249,14 @@ def main() -> int:
     args.scenario = args.scenario or "all"
     if args.file:
         if len(args.file) > 1:
-            parser.error("--file may only be used once. Run each scenario file separately.")
+            message = "--file may only be used once. Run each scenario file separately."
+            parser.input_error(message, message)
         path = args.file[0]
         try:
             scenario = Scenario(*load_case(path))
         except (OSError, ValueError, RecursionError) as exc:
-            if args.json:
-                reason = filesystem_reason(exc) if isinstance(exc, OSError) else str(exc)
-                parser.error(f"--file: {reason}")
-            parser.error(f"{path}: {exc}")
+            reason = filesystem_reason(exc) if isinstance(exc, OSError) else str(exc)
+            parser.input_error(f"{path}: {exc}", f"--file: {reason}")
         cases = {"custom": scenario}
     else:
         cases = SCENARIOS if args.scenario == "all" else {args.scenario: SCENARIOS[args.scenario]}
