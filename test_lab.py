@@ -233,3 +233,22 @@ class CustomTests(unittest.TestCase):
             result = cli("--file", path)
             self.assertEqual(result.returncode, 1)
             self.assertIn("'lost'", result.stdout)
+
+    def test_repeated_file_cannot_hide_failing_scenario(self):
+        data = json.loads(self.example.read_text())
+        data["expected"]["status"] = "lost"
+        with tempfile.TemporaryDirectory() as folder:
+            failing = Path(folder) / "failing.json"
+            failing.write_text(json.dumps(data))
+            self.assertEqual(cli("--file", failing).returncode, 1)
+            self.assertEqual(cli("--file", self.example).returncode, 0)
+            for args in [
+                ("--file", failing, "--file", self.example),
+                (f"--file={self.example}", f"--file={failing}"),
+                ("--file", self.example, "--file", self.example),
+            ]:
+                with self.subTest(args=args):
+                    result = cli(*args)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("--file may only be used once", result.stderr)

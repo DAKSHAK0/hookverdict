@@ -147,7 +147,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", choices=HANDLERS, default="correct")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--file", type=Path, help="local JSON scenario")
+    selection.add_argument(
+        "--file", type=Path, action="append",
+        help="one local JSON scenario per invocation (use --file once)",
+    )
     selection.add_argument(
         "--scenario", choices=[*SCENARIOS, "all"], default="all",
         help="default: all scenarios. Concurrent and lost-ack cases require a writable "
@@ -155,10 +158,13 @@ def main() -> int:
     )
     args = parser.parse_args()
     if args.file:
+        if len(args.file) > 1:
+            parser.error("--file may only be used once. Run each scenario file separately.")
+        path = args.file[0]
         try:
-            scenario = Scenario(*load_case(args.file))
+            scenario = Scenario(*load_case(path))
         except (OSError, ValueError, RecursionError) as exc:
-            parser.error(f"{args.file}: {exc}")
+            parser.error(f"{path}: {exc}")
         return 0 if check(args.fixture, "custom", scenario) else 1
     names = SCENARIOS if args.scenario == "all" else [args.scenario]
     results = [check(args.fixture, name, SCENARIOS[name]) for name in names]

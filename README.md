@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 22 tests
+Run the regression suite with `python3 -m unittest -v`. All 23 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
@@ -116,7 +116,9 @@ Labels use 1–64 ASCII letters, digits, dots, underscores or hyphens.
 Integers are capped at 2^63 − 1. Version 1 represents creation.
 Repeated IDs must preserve version and status. A version has one status.
 Unknown, missing or duplicate fields and invalid values exit 2.
-Use either `--file` or `--scenario`. Use only synthetic labels since failures
+Use either `--file` or `--scenario`. Run each JSON file in a separate invocation.
+Repeating `--file` exits 2 before any scenario runs.
+Use only synthetic labels since failures
 print the timeline. File scenarios run the same local handlers as the built-ins.
 
 ## Test your own local receiver
