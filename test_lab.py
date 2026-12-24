@@ -188,6 +188,34 @@ with closing(sqlite3.connect(sys.argv[1])) as db:
         self.assertEqual(result.stdout.count("FAIL "), 1)
         self.assertIn("FAIL buggy/duplicate deliveries=2 orders=2", result.stdout)
 
+    def test_repeated_selectors_are_input_errors(self):
+        for flag, first, second in [
+            ("--fixture", "buggy", "correct"),
+            ("--fixture", "correct", "buggy"),
+            ("--fixture", "correct", "correct"),
+            ("--scenario", "lost-ack", "duplicate"),
+            ("--scenario", "all", "all"),
+        ]:
+            with self.subTest(flag=flag, first=first, second=second):
+                message = f"{flag} may only be used once"
+                text = cli(flag, first, flag, second)
+                self.assertEqual(text.returncode, 2)
+                self.assertEqual(text.stdout, "")
+                self.assertIn(message, text.stderr)
+                result = cli(f"{flag}={first}", f"{flag}={second}", "--json")
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, "")
+                report = json.loads(result.stdout)
+                self.assertEqual(report["status"], "input_error")
+                self.assertEqual(report["results"], [])
+                self.assertIn(message, report["error"]["message"])
+
+    def test_repeated_fixture_rejected_before_file_access(self):
+        result = cli("--fixture", "buggy", "--file", "missing.json", "--fixture=correct")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--fixture may only be used once", result.stderr)
+        self.assertEqual(result.stdout, "")
+
     def test_invalid_scenario(self):
         self.assertEqual(cli("--scenario", "unknown").returncode, 2)
 
@@ -275,6 +303,8 @@ class JsonTests(unittest.TestCase):
 
     def test_input_errors(self):
         for args in [("--scenario", "unknown"), ("--file", __file__),
+                     ("--file", CustomTests.example, "--scenario", "all"),
+                     ("--scenario", "all", "--file", CustomTests.example),
                      ("--file", "missing", "--file", CustomTests.example)]:
             with self.subTest(args=args):
                 result = cli(*args, "--json")

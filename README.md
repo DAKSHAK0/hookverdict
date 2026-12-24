@@ -45,14 +45,15 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 29 tests
+Run the regression suite with `python3 -m unittest -v`. All 31 tests
 should pass, including checks for the deliberate failures.
 
 ## Schedules
 
 Select a row with `--scenario NAME` or run all with `--scenario all`.
-Use `--fixture correct` (default) or `--fixture buggy`. The CLI reports
-every selected outcome and exits 1 for any mismatch
+Use `--fixture correct` (default) or `--fixture buggy`. Use each of `--fixture` and
+`--scenario` at most once. Repeating either option exits 2 before replay,
+even when both values match. The CLI reports every selected outcome and exits 1 for any mismatch
 or database or temporary storage error. Invalid arguments exit 2.
 
 | Name | Deliveries in virtual seconds | Expected single row | Buggy outcome |

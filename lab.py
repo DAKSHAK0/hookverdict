@@ -197,22 +197,34 @@ class LabParser(argparse.ArgumentParser):
         super().error(message)
 
 
+class SelectOnce(argparse.Action):
+    """Prevent a later selector from silently replacing the first one."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f"{self.option_strings[0]} may only be used once. Run each selection separately.")
+        setattr(namespace, self.dest, values)
+
+
 def main() -> int:
     parser = LabParser(description=__doc__)
     parser.add_argument("--json", action="store_true",
                         help="emit one JSON report with expected and committed rows and failure status")
-    parser.add_argument("--fixture", choices=HANDLERS, default="correct")
+    parser.add_argument("--fixture", choices=HANDLERS, action=SelectOnce,
+                        help="use at most once (default: correct)")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument(
         "--file", type=Path, action="append",
         help="one local JSON scenario per invocation (use --file once)",
     )
     selection.add_argument(
-        "--scenario", choices=[*SCENARIOS, "all"], default="all",
-        help="default: all scenarios. Concurrent and lost-ack cases require a writable "
-             "temporary directory for SQLite.",
+        "--scenario", choices=[*SCENARIOS, "all"], action=SelectOnce,
+        help="use at most once (default: all). Concurrent and lost-ack cases "
+             "require a writable temporary directory for SQLite.",
     )
     args = parser.parse_args()
+    args.fixture = args.fixture or "correct"
+    args.scenario = args.scenario or "all"
     if args.file:
         if len(args.file) > 1:
             parser.error("--file may only be used once. Run each scenario file separately.")
