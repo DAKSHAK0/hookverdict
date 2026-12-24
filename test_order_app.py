@@ -24,6 +24,72 @@ class OrderAppTests(unittest.TestCase):
         self.assertEqual(process.stderr, "")
         return json.loads(process.stdout)
 
+    def test_distinct_committed_mismatches(self):
+        from examples.order_baseline import changes
+
+        def replay(statement, detailed):
+            def faulty(db, event):
+                decision = receive(db, event)
+                if decision == "accepted":
+                    db.execute(statement)
+                return decision
+
+            with redirect_stdout(StringIO()) as out:
+                self.assertFalse(demo(faulty, json_mode=True, field_checks=detailed))
+            self.assertNotIn("private-marker", out.getvalue())
+            return json.loads(out.getvalue())["results"]
+
+        version = "UPDATE orders SET version=99"
+        status = "UPDATE orders SET status='private-marker'"
+        self.assertEqual(replay(version, False), replay(status, False))
+        before, after = replay(version, True), replay(status, True)
+        self.assertEqual(changes(before, after, field_checks=True), [
+            {"scenario": scenario, "field": field, "baseline": old, "current": new}
+            for scenario in ("first", "duplicate", "late", "conflict")
+            for field, old, new in [("order_version_ok", False, True),
+                                    ("order_status_ok", True, False)]
+        ])
+
+    def test_field_baseline_cli(self):
+        flag = "--field-checks"
+        good = self.run_json(flag, code=0)
+        self.assertEqual(good["version"], 2)
+        keys = {"order_identity_ok", "order_version_ok", "order_status_ok"}
+        plain = self.run_json(code=0)
+        for row, standard in zip(good["results"], plain["results"], strict=True):
+            self.assertEqual(row, {**standard, **dict.fromkeys(keys, True)})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "private-marker.json"
+            args = ("--baseline", str(path))
+            path.write_text(json.dumps(good), encoding="utf-8")
+            self.assertEqual(self.run_json(flag, *args, code=0)["changes"], [])
+            drift = self.run_json(flag, "--before", *args, code=1)
+            self.assertEqual(drift["version"], 2)
+            self.assertEqual([(d["scenario"], d["field"]) for d in drift["changes"]
+                              if d["field"] in keys], [
+                ("late", "order_version_ok"), ("late", "order_status_ok"),
+                ("conflict", "order_status_ok"),
+            ])
+            self.assertIn("v1", self.run_json(*args, code=2)["error"]["message"])
+            path.write_text(json.dumps(plain), encoding="utf-8")
+            self.assertIn("v2", self.run_json(flag, *args, code=2)["error"]["message"])
+            for edit in [dict(order_status_ok=1), dict(order_version_ok=False),
+                         dict(order_identity_ok=False), dict(order_status_ok="private-marker")]:
+                rows = good["results"]
+                invalid = dict(good, results=[dict(rows[0], **edit), *rows[1:]])
+                path.write_text(json.dumps(invalid), encoding="utf-8")
+                report = self.run_json(flag, *args, code=2)
+                self.assertEqual(report["status"], "input_error")
+                self.assertNotIn("private-marker", str(report))
+
+    def test_order_checks_require_one_expected_order(self):
+        from examples.order_app import _order_checks
+
+        expected = ("order-1", 2, "shipped")
+        other = ("other", 2, "shipped")
+        for rows in ([], [other], [expected, other]):
+            self.assertFalse(any(_order_checks(rows).values()))
+
     def test_baseline_comparison(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "private-marker.json"

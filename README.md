@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 54 tests
+Run the regression suite with `python3 -m unittest -v`. All 57 tests
 should pass, including checks for the deliberate failures.
 
 ## From delivery to committed state
@@ -136,6 +136,34 @@ Only a passing match exits 0. Any change, including a fix, or a failing
 current run exits 1. Review changes before saving a fresh baseline with
 `--json` alone. Incomplete reports, changed expectations and comparison
 reports are invalid baselines (exit 2).
+
+### Tell a stale version from a wrong status
+
+By default, both the late delivery and the conflict produce `order_ok=false`
+with the faulty handler. Add `--field-checks` to see which checks changed.
+
+```sh
+baseline=$(mktemp)
+python3 -m examples.order_app --field-checks --json > "$baseline"
+python3 -m examples.order_app --field-checks --before --baseline "$baseline" || test "$?" -eq 1
+python3 -m examples.order_app --field-checks --baseline "$baseline"
+```
+
+The faulty handler produces these field changes.
+
+```text
+DRIFT late order_version_ok True -> False
+DRIFT late order_status_ok True -> False
+DRIFT conflict order_status_ok True -> False
+```
+
+After the fix, the last command prints `Current: pass` and `MATCH`.
+For CI, add `--json` to either comparison. The v2 checks expose only
+booleans. `order_identity_ok` requires exactly one row with the expected
+order ID. If that fails, both field checks are false because the row
+cannot be verified. Different wrong values in the same field can still
+look alike. Use `--field-checks` for both capture and comparison (v2),
+or omit it from both (v1). Mixing versions exits 2.
 
 ### Adapt the order handler
 

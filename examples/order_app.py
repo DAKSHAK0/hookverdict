@@ -80,7 +80,17 @@ def _attempts():
     ]
 
 
-def _replay(receiver, results=None):
+def _order_checks(orders):
+    # A missing, extra or unrelated row cannot verify the expected order's fields.
+    identity = len(orders) == 1 and orders[0][0] == "order-1"
+    return {
+        "order_identity_ok": identity,
+        "order_version_ok": identity and orders[0][1] == 2,
+        "order_status_ok": identity and orders[0][2] == "shipped",
+    }
+
+
+def _replay(receiver, results=None, *, field_checks=False):
     from examples.local_receiver import loopback_post
 
     passed = True
@@ -96,41 +106,44 @@ def _replay(receiver, results=None):
                 orders = reader.execute("SELECT order_id, version, status FROM orders").fetchall()
 
             ledger_ok = events == expected_events
-            order_ok = orders == [("order-1", 2, "shipped")]
+            checks = _order_checks(orders)
+            order_ok = all(checks.values())
+            details = checks if field_checks else {}
             ok = status == expected_status and writes == expected_writes and ledger_ok and order_ok
             if results is not None:
                 results.append({
                     "scenario": label, "status": "pass" if ok else "assertion_failed",
                     "http_status": status, "expected_http_status": expected_status,
                     "writes": writes, "expected_writes": expected_writes,
-                    "ledger_ok": ledger_ok, "order_ok": order_ok,
+                    "ledger_ok": ledger_ok, "order_ok": order_ok, **details,
                 })
             else:
+                suffix = "".join(f" {name}={value}" for name, value in details.items())
                 print(f"{'PASS' if ok else 'FAIL'} {label} HTTP={status} writes={writes}/{expected_writes} "
-                      f"ledger={'ok' if ledger_ok else 'mismatch'} order={'ok' if order_ok else 'mismatch'}")
+                      f"ledger={'ok' if ledger_ok else 'mismatch'} order={'ok' if order_ok else 'mismatch'}{suffix}")
             passed = passed and ok
     return passed
 
 
-def demo(receiver, *, json_mode=False, baseline=None):
+def demo(receiver, *, json_mode=False, baseline=None, field_checks=False):
     if not json_mode and baseline is None:
-        return _replay(receiver)
+        return _replay(receiver, field_checks=field_checks)
 
     results = []
     error = None
     try:
-        passed = _replay(receiver, results)
+        passed = _replay(receiver, results, field_checks=field_checks)
         status = "pass" if passed else "assertion_failed"
     except (OSError, sqlite3.Error, HTTPException, RuntimeError, ValueError):
         passed = False
         status = "runtime_error"
         error = {"type": "DemoError", "message": "Order demo interrupted. Check local SQLite and loopback access."}
-    report = {"version": 1, "report": "order_summary", "status": status,
+    report = {"version": 2 if field_checks else 1, "report": "order_summary", "status": status,
               "results": results, "error": error}
     if baseline is not None:
         from examples.order_baseline import changes
 
-        diff = None if error else changes(baseline, results)
+        diff = None if error else changes(baseline, results, field_checks=field_checks)
         passed = passed and not diff
         report.update(report="order_comparison", changes=diff, current_status=status)
         if diff:
@@ -158,15 +171,19 @@ if __name__ == "__main__":
     # Preserve the former unambiguous argparse abbreviation.
     parser.add_argument("--before", "--b", action="store_true", help="run the deliberately faulty callback")
     parser.add_argument("--json", action="store_true", help="emit database verdicts without payloads")
+    parser.add_argument("--field-checks", action="store_true",
+                        help="show order identity, version and status checks (v2 summary)")
     parser.add_argument("--baseline", action=SelectOnce, type=Path, metavar="FILE",
                         help="compare with a saved --json summary and fail on drift")
     args = parser.parse_args()
     baseline = None
     if args.baseline is not None:
         try:
-            baseline = load_baseline(args.baseline, _attempts())
+            baseline = load_baseline(args.baseline, _attempts(), field_checks=args.field_checks)
         except (OSError, ValueError, RecursionError):
-            message = "Use a readable, complete order_summary v1 from --json as the baseline."
+            source = "v2 from --json --field-checks" if args.field_checks else "v1 from --json alone"
+            message = f"Use a readable, complete order_summary {source} as the baseline."
             parser.input_error(message, message)
-    passed = demo(naive_receive if args.before else receive, json_mode=args.json, baseline=baseline)
+    passed = demo(naive_receive if args.before else receive, json_mode=args.json,
+                  baseline=baseline, field_checks=args.field_checks)
     raise SystemExit(0 if passed else 1)
