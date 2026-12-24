@@ -47,7 +47,10 @@ def loopback_post(path, receiver, payload, *, statuses=None):
                 with writer:
                     decision = receiver(writer, json.loads(request))
                 writes = writer.total_changes
-            self.send_response(204 if statuses is None else statuses.get(decision, 500))
+            if statuses is None:
+                self.send_response(409 if decision == "conflict" else 204)
+            else:
+                self.send_response(statuses.get(decision, 500))
             self.send_header("X-SQLite-Changes", str(writes))
             self.end_headers()
 

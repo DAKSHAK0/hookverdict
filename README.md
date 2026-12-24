@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 46 tests
+Run the regression suite with `python3 -m unittest -v`. All 47 tests
 should pass, including checks for the deliberate failures.
 
 ## From delivery to committed state
@@ -58,9 +58,11 @@ times out, model the retry locally with the same synthetic event ID. HookVerdict
 can then check whether that second request changed the database. This demo
 needs no Hookdeck account, connection or captured requests.
 
-The [tiny order app](examples/order_app.py) receives three loopback POSTs.
+The [tiny order app](examples/order_app.py) receives four loopback POSTs.
 A version 2 shipment arrives first, the same event arrives again, then the
-older version 1 creation arrives. Each POST returns HTTP 204.
+older version 1 creation arrives. The fourth request reuses the shipment ID
+with a changed status. The corrected handler returns HTTP 204 for the first
+three requests and HTTP 409 for the conflict.
 
 **Before** — run `python3 -m examples.order_app --before` from the checkout
 root. The callback replaces both rows unconditionally. Expect exit 1.
@@ -69,6 +71,7 @@ root. The callback replaces both rows unconditionally. Expect exit 1.
 PASS first HTTP=204 writes=2/2 ledger=ok order=ok
 FAIL duplicate HTTP=204 writes=2/0 ledger=ok order=ok
 FAIL late HTTP=204 writes=2/1 ledger=ok order=mismatch
+FAIL conflict HTTP=204 writes=2/0 ledger=mismatch order=mismatch
 ```
 
 **After** — run `python3 -m examples.order_app`. Expect exit 0.
@@ -77,28 +80,32 @@ FAIL late HTTP=204 writes=2/1 ledger=ok order=mismatch
 PASS first HTTP=204 writes=2/2 ledger=ok order=ok
 PASS duplicate HTTP=204 writes=0/0 ledger=ok order=ok
 PASS late HTTP=204 writes=1/1 ledger=ok order=ok
+PASS conflict HTTP=409 writes=0/0 ledger=ok order=ok
 ```
 
 Writes are observed/expected SQLite row changes. A fresh connection checks
-the exact event IDs and order after every response. The duplicate makes no
-writes. The late event gets a ledger entry while the order stays shipped at
-version 2.
+the original event snapshots and order after every response. The duplicate
+and conflict both make zero writes. The late event gets a ledger entry while
+the order stays shipped at version 2.
 
-To reuse the pattern, copy `initialize` and `receive` from the example.
+To reuse the pattern, copy `initialize` and `receive` from the example with `import json`.
 Create the tables once on a fresh database. For each validated snapshot,
 use a transaction-enabled SQLite connection and acknowledge only after commit.
 
 ```python
 event = {"event_id": "evt-2", "order_id": "order-1", "version": 2, "status": "shipped"}
 with db:
-    receive(db, event)
-# Send HTTP 204 after the transaction succeeds.
+    decision = receive(db, event)
+http_status = 409 if decision == "conflict" else 204
 ```
 
 The ledger insert and order update roll back together, so an unsuccessful
-order write leaves the event eligible for retry. The example assumes immutable
-event IDs, complete snapshots and increasing versions per order. For reused
-IDs with different payloads, see the [conflict check](#same-event-id-different-amount).
+order write leaves the event eligible for retry. The temporary ledger stores
+each synthetic event as sorted-key JSON. Reordered keys count as an identical
+retry. Any changed field under the same ID conflicts with the original receipt,
+even if the new payload matches the current order. This example assumes
+complete snapshots and increasing versions per order. It creates a fresh
+database each run and does not migrate older ID-only ledgers.
 
 ## Compare scenarios without printing event data
 

@@ -1,6 +1,7 @@
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
+import json
 import sqlite3
 import subprocess
 import sys
@@ -29,7 +30,35 @@ class OrderAppTests(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
                 self.assertEqual(result.stdout.splitlines(), [
                     "PASS first HTTP=204 writes=2/2 ledger=ok order=ok", duplicate, late,
+                    ("FAIL conflict HTTP=204 writes=2/0 ledger=mismatch order=mismatch" if args
+                     else "PASS conflict HTTP=409 writes=0/0 ledger=ok order=ok"),
                 ])
+
+    def test_conflicts_use_original_receipt_after_order_advances(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "orders.sqlite"
+            with closing(sqlite3.connect(path)) as db:
+                initialize(db)
+            first, shipped = asdict(CREATE), asdict(SHIP)
+            for event in (first, shipped):
+                self.assertEqual(loopback_post(path, receive, event), (204, 2))
+
+            for retry, code in [
+                (dict(shipped, event_id=first["event_id"]), 409),
+                (dict(first, order_id="order-2"), 409),
+                (dict(first, version=3), 409),
+                (dict(first, status="cancelled"), 409),
+                (dict(first, amount_cents=1500), 409),
+                (dict(reversed(list(first.items()))), 204),
+            ]:
+                with self.subTest(retry=retry):
+                    self.assertEqual(loopback_post(path, receive, retry), (code, 0))
+                    with closing(sqlite3.connect(path)) as db:
+                        receipts = db.execute("SELECT event_id, payload FROM events")
+                        self.assertEqual({key: json.loads(value) for key, value in receipts},
+                                         {"evt-1": first, "evt-2": shipped})
+                        self.assertEqual(db.execute("SELECT * FROM orders").fetchall(),
+                                         [("order-1", 2, "shipped")])
 
     def test_rollback_does_not_consume_an_event(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -57,6 +86,6 @@ class OrderAppTests(unittest.TestCase):
             ]:
                 self.assertEqual(loopback_post(path, receive, asdict(event)), (204, writes))
                 with closing(sqlite3.connect(path)) as reader:
-                    events = reader.execute("SELECT * FROM events ORDER BY event_id").fetchall()
+                    events = reader.execute("SELECT event_id FROM events ORDER BY event_id").fetchall()
                     self.assertEqual(events, ids)
                     self.assertEqual(reader.execute("SELECT * FROM orders").fetchall(), [order])
