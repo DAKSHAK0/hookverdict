@@ -8,7 +8,19 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 
+def check_ledger(db):
+    """Reject the old ID-only schema without touching the caller's transaction."""
+    columns = [row[1].lower() for row in db.execute("PRAGMA table_info(events)")]
+    if columns == ["event_id"]:
+        raise RuntimeError(
+            "ID-only event ledger lacks the original payload needed to detect conflicts. "
+            "Keep this database intact. Start a fresh demo with python3 -m examples.order_app"
+        )
+
+
 def initialize(db):
+    # Check before executescript, which can commit pending work.
+    check_ledger(db)
     db.executescript("""
         CREATE TABLE events (
             event_id TEXT PRIMARY KEY NOT NULL,
@@ -24,6 +36,7 @@ def initialize(db):
 
 def receive(db, event):
     """Call inside one transaction. The HTTP adapter commits before responding."""
+    check_ledger(db)
     payload = json.dumps(event, sort_keys=True, allow_nan=False)
     receipt = db.execute("""
         INSERT INTO events (event_id, payload) VALUES (?, ?) ON CONFLICT(event_id) DO NOTHING
@@ -45,6 +58,7 @@ def receive(db, event):
 
 def naive_receive(db, event):
     """Before: replacing rows hides duplicate writes and lets old snapshots win."""
+    check_ledger(db)
     db.execute("INSERT OR REPLACE INTO events VALUES (?, ?)",
                (event["event_id"], json.dumps(event, sort_keys=True)))
     db.execute("INSERT OR REPLACE INTO orders VALUES (:order_id, :version, :status)", event)

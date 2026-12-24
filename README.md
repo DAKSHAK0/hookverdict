@@ -45,7 +45,7 @@ FAIL buggy/duplicate deliveries=2 orders=2
   actual 2 row(s): [('order-1', 1, 'created'), ('order-1', 1, 'created')]
 ```
 
-Run the regression suite with `python3 -m unittest -v`. All 47 tests
+Run the regression suite with `python3 -m unittest -v`. All 48 tests
 should pass, including checks for the deliberate failures.
 
 ## From delivery to committed state
@@ -88,7 +88,7 @@ the original event snapshots and order after every response. The duplicate
 and conflict both make zero writes. The late event gets a ledger entry while
 the order stays shipped at version 2.
 
-To reuse the pattern, copy `initialize` and `receive` from the example with `import json`.
+To reuse the pattern, copy `check_ledger`, `initialize` and `receive` from the example with `import json`.
 Create the tables once on a fresh database. For each validated snapshot,
 use a transaction-enabled SQLite connection and acknowledge only after commit.
 
@@ -106,6 +106,13 @@ retry. Any changed field under the same ID conflicts with the original receipt,
 even if the new payload matches the current order. This example assumes
 complete snapshots and increasing versions per order. It creates a fresh
 database each run and does not migrate older ID-only ledgers.
+
+**Using an older synthetic database?** Call `check_ledger(db)` before starting
+the receiver. If the events table contains only `event_id`, the preflight
+raises `RuntimeError` without changing the database. The current order cannot
+reliably reconstruct an earlier event payload. Keep the old file and run
+`python3 -m examples.order_app` from the checkout root for a fresh temporary
+demo. No file replacement or migration is needed.
 
 ## Compare scenarios without printing event data
 
